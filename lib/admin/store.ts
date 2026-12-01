@@ -37,9 +37,11 @@ import type {
 	UserRole,
 } from "../db/types.ts"
 import { invalidateAbilities, rebuildAbilities } from "../routing/abilities.ts"
+import { resetChannelHealth } from "../routing/health.ts"
 import { invalidRequest, notFound } from "../http/errors.ts"
 import { randomAlphanumeric, randomHex, sealSecret } from "../util/crypto.ts"
 import type { PasswordRecord } from "./password.ts"
+import { assertPasswordAcceptable, hashPassword } from "./password.ts"
 import { QUOTA_LEDGER_VERSION, quotaAmount } from "../quota/index.ts"
 import { sanitizeParsed, isPlainObject } from "../util/json.ts"
 import { assertSafeHeaderName, assertSafeHeaderValue } from "../http/headers.ts"
@@ -260,6 +262,24 @@ export async function updateUser(
 	return await getUser(id)
 }
 
+/**
+ * Sets (or resets) a console password. Every existing console session for the
+ * account is retired, so a reset also locks out anyone holding an old cookie.
+ * Accounts created from the console start without a password; this is how an
+ * operator gives one console access.
+ */
+export async function setUserPassword(id: string, password: unknown): Promise<UserDoc> {
+	const user = await getUser(id)
+	if (user.status === "deleted") throw invalidRequest("this account has been deleted")
+	const credentials = await hashPassword(assertPasswordAcceptable(password))
+	const now = new Date()
+	await (await users()).updateOne(
+		{ _id: id },
+		{ $set: { ...credentials, sessionsValidAfter: now, updatedAt: now } },
+	)
+	return await getUser(id)
+}
+
 // ---------------------------------------------------------------------------
 // Tokens
 // ---------------------------------------------------------------------------
@@ -457,8 +477,20 @@ export async function getChannel(id: string): Promise<ChannelDoc> {
 	return channel
 }
 
+/** Chat-dialect providers plus the async task platforms. */
+const CHANNEL_TYPES = new Set([
+	"openai", "azure", "anthropic", "gemini", "vertex", "deepseek", "moonshot", "zhipu", "qwen",
+	"baidu", "xai", "groq", "mistral", "cohere", "openrouter", "ollama",
+	"midjourney", "suno", "kling", "jimeng", "vidu", "dify", "video",
+])
+
 function asChannelType(value: unknown): ChannelType {
-	const text = requireText(value, "type", 40)
+	const text = requireText(value, "type", 40).toLowerCase()
+	// An unknown type used to be stored, then fail every request at relay time
+	// with "has no chat dialect". Refuse it where the operator can fix it.
+	if (!CHANNEL_TYPES.has(text)) {
+		throw invalidRequest(`unsupported channel type "${text}"`, "type")
+	}
 	return text as ChannelType
 }
 
@@ -662,6 +694,10 @@ export async function updateChannel(
 	}
 
 	await (await channels()).updateOne({ _id: id }, { $set: update })
+	// The breaker lives in Redis. Clearing only the database counters left the
+	// old consecutive-failure count behind, so the first error after an
+	// operator re-enabled a channel disabled it again.
+	if (update.autoDisabled === false) await resetChannelHealth(id)
 	await rebuildAbilities()
 	await invalidateAbilities()
 	return await getChannel(id)

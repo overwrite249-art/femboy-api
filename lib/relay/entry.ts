@@ -23,6 +23,7 @@ import type { Dialect as RespondDialect } from "../http/respond.ts"
 import { asString, isPlainObject, readLimitedText, safeJsonParse, sanitizeParsed } from "../util/json.ts"
 import { normalizeOpenaiRequest } from "../transform/openai.ts"
 import type { NormalizedRequest } from "../transform/openai.ts"
+import { isOpenaiOnlyEndpoint } from "../transform/index.ts"
 import type { Dialect, Endpoint } from "../transform/index.ts"
 import { relay } from "./pipeline.ts"
 
@@ -48,7 +49,10 @@ function normalizeFor(options: RelayRouteOptions, raw: unknown): NormalizedReque
 			options.defaultModel && isPlainObject(raw) && asString(raw.model) === ""
 				? { ...raw, model: options.defaultModel }
 				: raw
-		return normalizeOpenaiRequest(withDefault, { chat: options.chat })
+		return normalizeOpenaiRequest(withDefault, {
+			chat: options.chat,
+			injectUsage: !isOpenaiOnlyEndpoint(options.endpoint),
+		})
 	}
 
 	if (!isPlainObject(raw)) throw invalidRequest("request body must be a JSON object")

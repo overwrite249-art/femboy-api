@@ -56,11 +56,21 @@ export async function candidatesFor(group: string, model: string): Promise<Candi
 	let found: Candidate[] = []
 	try {
 		const collection = await abilities()
+		// Wildcard rows ("*" group or model, and catch-all channels with no model
+		// list) must be considered alongside exact rows. Matching only the exact
+		// pair silently dropped every catch-all channel as soon as one specific
+		// channel existed for the model.
 		const rows = await collection.find(
-			{ group, model, enabled: true },
+			{ group: { $in: unique([group, "*"]) }, model: { $in: unique([model, "*"]) }, enabled: true },
 			{ sort: { priority: -1, weight: -1 }, limit: 200 },
 		)
-		found = rows.map(toCandidate)
+		const seen = new Set<string>()
+		for (const row of rows) {
+			if (seen.has(row.channelId)) continue
+			seen.add(row.channelId)
+			found.push(toCandidate(row))
+		}
+		found.sort((a, b) => b.priority - a.priority || b.weight - a.weight)
 	} catch {
 		found = []
 	}
@@ -72,6 +82,10 @@ export async function candidatesFor(group: string, model: string): Promise<Candi
 
 	await redisSetJson(cacheKey, found, config.abilityCacheTtlSec).catch(() => undefined)
 	return found
+}
+
+function unique(values: string[]): string[] {
+	return [...new Set(values)]
 }
 
 /** The uncached fallback path: scan enabled channels directly. */
@@ -125,8 +139,10 @@ export async function rebuildAbilities(): Promise<number> {
 	const now = new Date()
 	for (const channel of rows) {
 		const groups = channel.groups ?? []
-		const models = channel.models ?? []
-		if (groups.length === 0 || models.length === 0) continue
+		// No model list means "serves anything" (see serves()); index it as a
+		// wildcard row so lookups find it.
+		const models = (channel.models ?? []).length > 0 ? channel.models : ["*"]
+		if (groups.length === 0) continue
 		for (const group of groups) {
 			for (const model of models) {
 				docs.push({

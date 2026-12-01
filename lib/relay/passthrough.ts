@@ -32,7 +32,7 @@ import { EMPTY_USAGE, normalizeUsage } from "../usage/measure.ts"
 import { billedModelFor, computeQuota } from "../usage/billing.ts"
 import { resolvePricing, usageSemanticFor } from "../pricing/index.ts"
 import { buildUpstreamHeaders, filterDownstreamHeaders } from "../http/headers.ts"
-import { errorResponse } from "../http/respond.ts"
+import { errorResponse, withGatewayHeaders } from "../http/respond.ts"
 import { GatewayError, fromUpstream, invalidRequest } from "../http/errors.ts"
 import { asRecord, asString, safeJsonParse } from "../util/json.ts"
 import { readLimitedBytes } from "../util/json.ts"
@@ -193,7 +193,7 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 		)
 
 		const { response, mappedModel, secret } = outcome.value
-		const downstream = filterDownstreamHeaders(response.headers)
+		const downstream = withGatewayHeaders(filterDownstreamHeaders(response.headers), requestId)
 		downstream.set("x-request-id", requestId)
 
 		const contentType = response.headers.get("content-type") ?? ""

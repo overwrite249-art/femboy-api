@@ -1,7 +1,7 @@
 "use client"
 import { useRef, useState } from "react"
 import type { FormEvent } from "react"
-import { Plus, ShieldCheck, Wallet } from "lucide-react"
+import { KeyRound, Plus, ShieldCheck, Wallet } from "lucide-react"
 import { Dialog, useConfirm, useToast } from "../../components/interface.tsx"
 import { matchesSearch } from "../../../lib/console/client-utils.ts"
 import { api } from "../api.ts"
@@ -59,6 +59,10 @@ export default function UsersPage() {
 	const [balanceUser, setBalanceUser] = useState<User | null>(null)
 	const [balance, setBalance] = useState("")
 	const [balanceError, setBalanceError] = useState("")
+	const [passwordUser, setPasswordUser] = useState<User | null>(null)
+	const [password, setPassword] = useState("")
+	const [passwordConfirm, setPasswordConfirm] = useState("")
+	const [passwordError, setPasswordError] = useState("")
 	const roles = session?.role === "root" ? ["user", "admin", "root"] : ["user"]
 	const manageable = (user: User) =>
 		session?.role === "root" || user.role === "user"
@@ -140,6 +144,42 @@ export default function UsersPage() {
 					: "The balance could not be saved.",
 			)
 			list.reload()
+		} finally {
+			pending.current = false
+			setBusy(false)
+		}
+	}
+	async function savePassword(event: FormEvent) {
+		event.preventDefault()
+		if (pending.current || !passwordUser) return
+		if (password.length < 10) {
+			setPasswordError("Use at least 10 characters.")
+			return
+		}
+		if (password !== passwordConfirm) {
+			setPasswordError("The two passwords do not match.")
+			return
+		}
+		const self = passwordUser._id === session?.id
+		pending.current = true
+		setBusy(true)
+		setPasswordError("")
+		try {
+			await api.post("/api/admin/users/" + passwordUser._id + "/password", { password })
+			setPasswordUser(null)
+			setPassword("")
+			setPasswordConfirm("")
+			if (self) {
+				// Our own session was just retired along with every other one.
+				window.location.assign("/login?redirect=%2Fconsole%2Fusers")
+				return
+			}
+			list.reload()
+			notify("Password set. Existing console sessions for that account were signed out.")
+		} catch (cause) {
+			setPasswordError(
+				cause instanceof Error ? cause.message : "The password could not be saved.",
+			)
 		} finally {
 			pending.current = false
 			setBusy(false)
@@ -398,6 +438,20 @@ export default function UsersPage() {
 													<Wallet size={14} />
 													Balance
 												</button>
+												<button
+													className="btn btn-small"
+													type="button"
+													disabled={busy || !manageable(user) || user.status === "deleted"}
+													onClick={() => {
+														setPasswordUser(user)
+														setPassword("")
+														setPasswordConfirm("")
+														setPasswordError("")
+													}}
+												>
+													<KeyRound size={14} />
+													Password
+												</button>
 												{user._id !== session?.id ? (
 													<button
 														className="btn btn-small"
@@ -425,11 +479,73 @@ export default function UsersPage() {
 				</Panel>
 			</section>
 			<Callout tone="warn">
-				Accounts created here have no console password. Issue an API key for
-				application access. A trusted operator must use the documented bootstrap
-				workflow to establish password access; no public first-admin claim is
-				available.
+				Accounts created here start without a console password. Use{" "}
+				<strong>Password</strong> to grant console sign-in, or issue an API key for
+				application access only. Setting a password signs out every existing
+				console session for that account. If root is locked out entirely, use{" "}
+				<code>npm run reset:password</code> from a trusted machine.
 			</Callout>
+			<Dialog
+				open={Boolean(passwordUser)}
+				title={"Set password · " + (passwordUser?.username ?? "")}
+				onClose={() => {
+					if (!busy) setPasswordUser(null)
+				}}
+			>
+				<form onSubmit={savePassword}>
+					<div className="dialog-body">
+						<ErrorNote message={passwordError} />
+						<div className="field">
+							<label htmlFor="new-password">New password</label>
+							<input
+								id="new-password"
+								type="password"
+								autoComplete="new-password"
+								minLength={10}
+								maxLength={512}
+								required
+								value={password}
+								onChange={(event) => setPassword(event.target.value)}
+								disabled={busy}
+							/>
+							<span className="hint">At least 10 characters.</span>
+						</div>
+						<div className="field">
+							<label htmlFor="confirm-password">Confirm password</label>
+							<input
+								id="confirm-password"
+								type="password"
+								autoComplete="new-password"
+								minLength={10}
+								maxLength={512}
+								required
+								value={passwordConfirm}
+								onChange={(event) => setPasswordConfirm(event.target.value)}
+								disabled={busy}
+							/>
+						</div>
+						<p className="privacy-note">
+							<ShieldCheck size={16} />
+							{passwordUser?._id === session?.id
+								? "This is your own account: you will be signed out and asked to sign in with the new password."
+								: "Every console session this account already has is signed out. Its API keys keep working."}
+						</p>
+					</div>
+					<div className="dialog-actions">
+						<button
+							className="btn"
+							type="button"
+							disabled={busy}
+							onClick={() => setPasswordUser(null)}
+						>
+							Cancel
+						</button>
+						<button className="btn btn-primary" type="submit" disabled={busy}>
+							{busy ? "Saving…" : "Set password"}
+						</button>
+					</div>
+				</form>
+			</Dialog>
 			<Dialog
 				open={Boolean(balanceUser)}
 				title={"Set balance · " + (balanceUser?.username ?? "")}

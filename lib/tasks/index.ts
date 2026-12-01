@@ -25,8 +25,8 @@
  * future per-result price can be added without a migration.
  */
 
-import { tasks } from "../db/index.ts"
-import type { TaskDoc, TaskPlatform } from "../db/types.ts"
+import { COLLECTIONS, getDb, tasks } from "../db/index.ts"
+import type { TaskDoc, TaskPlatform, TokenDoc, UserDoc } from "../db/types.ts"
 import { notFound } from "../http/errors.ts"
 import { randomAlphanumeric, randomHex } from "../util/crypto.ts"
 import { sanitizeParsed } from "../util/json.ts"
@@ -67,6 +67,7 @@ export async function createTask(input: {
 	channelKeyId?: string
 	model: string
 	quota: number
+	tokenLimited?: boolean
 	properties?: Record<string, unknown>
 }): Promise<TaskDoc> {
 	const now = new Date()
@@ -84,6 +85,7 @@ export async function createTask(input: {
 		progress: "0%",
 		quota: input.quota,
 		quotaSettled: true,
+		tokenLimited: input.tokenLimited !== false,
 		submitTime: now,
 		pollCount: 0,
 		nextPollAt: new Date(now.getTime() + nextPollDelayMs(0)),
@@ -243,4 +245,34 @@ export function rewriteTaskId(value: unknown, from: string, to: string, depth = 
 		return out
 	}
 	return value
+}
+
+/**
+ * Returns the charge for a job the provider reported as failed.
+ *
+ * Submission settles the quota up front, because a job can take minutes and
+ * the request that started it is long gone. Without this, a provider-side
+ * failure kept the user's money. The claim (quotaRefunded) and the credit
+ * commit in one transaction, so a poll that runs twice refunds once.
+ * Expired jobs are not refunded: the provider may still have done the work.
+ */
+export async function refundFailedTask(taskId: string): Promise<number> {
+	return await (await getDb()).transaction(async (db) => {
+		const claimed = await db.collection<TaskDoc>(COLLECTIONS.tasks).findOneAndUpdate(
+			{ taskId, status: "failure", quotaRefunded: { $ne: true }, quota: { $gt: 0 } },
+			{ $set: { quotaRefunded: true, refundedAt: new Date() } },
+		)
+		if (!claimed) return 0
+		const amount = Math.max(0, Math.floor(Number(claimed.quota) || 0))
+		if (amount === 0) return 0
+		await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+			{ _id: claimed.userId },
+			{ $inc: { quota: amount, usedQuota: -amount }, $set: { updatedAt: new Date() } },
+		)
+		await db.collection<TokenDoc>(COLLECTIONS.tokens).updateOne(
+			{ _id: claimed.tokenId, userId: claimed.userId },
+			{ $inc: { ...(claimed.tokenLimited !== false ? { quota: amount } : {}), usedQuota: -amount } },
+		)
+		return amount
+	})
 }

@@ -49,6 +49,7 @@ import {
 	listUsers,
 	replaceChannelKeys,
 	rotateToken,
+	setUserPassword,
 	tokenView,
 	updateChannel,
 	updateToken,
@@ -136,6 +137,13 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 					const user = await createUser(body)
 					await audit(context, "user.create", "user", user._id, { username: user.username })
 					return ok({ user: userView(user) }, context, 201)
+				}
+				if (second && third === "password" && method === "POST") {
+					assertCanManageUser(context, await getUser(second))
+					const user = await setUserPassword(second, body.password)
+					// The password never reaches the audit row (scrubMeta would drop it anyway).
+					await audit(context, "user.password.set", "user", second)
+					return ok({ user: userView(user), sessionsRetired: true }, context)
 				}
 				if (second && method === "GET") return ok({ user: userView(await getUser(second)) }, context)
 				if (second && (method === "PATCH" || method === "PUT")) {

@@ -21,7 +21,7 @@ import { buildUpstreamHeaders } from "../http/headers.ts"
 import { pickChannelKey, selectChannelKey } from "../routing/keys.ts"
 import { providerAuthHeaders } from "../transform/index.ts"
 import { readCappedText, upstreamFetch } from "../upstream/fetch.ts"
-import { dueTasks, isExpired, nextPollDelayMs, updateTask } from "./index.ts"
+import { dueTasks, isExpired, nextPollDelayMs, refundFailedTask, updateTask } from "./index.ts"
 
 const SUCCESS_WORDS = [
 	"success",
@@ -201,6 +201,7 @@ export async function pollDueTasks(limit = 50): Promise<Record<string, number>> 
 					finishTime: new Date(),
 					failReason: "the channel that accepted this job no longer exists",
 				})
+				await refundFailedTask(task.taskId).catch(() => 0)
 				failed += 1
 				continue
 			}
@@ -258,6 +259,7 @@ export async function pollDueTasks(limit = 50): Promise<Record<string, number>> 
 			}
 
 			await updateTask(task.taskId, patch)
+			if (verdict.status === "failure") await refundFailedTask(task.taskId).catch(() => 0)
 		} catch {
 			errors += 1
 			await updateTask(task.taskId, {

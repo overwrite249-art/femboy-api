@@ -62,6 +62,18 @@ function openaiFramer(): ClientFramer {
 }
 
 /**
+ * Responses API framing: every event keeps its `event:` name, as OpenAI sends
+ * it, and the stream ends after the terminal event with no [DONE] sentinel.
+ */
+function responsesFramer(): ClientFramer {
+	return {
+		start: () => "",
+		chunk: (chunk) => formatSse({ event: asString(chunk.type) || null, data: JSON.stringify(chunk) }),
+		finish: () => "",
+	}
+}
+
+/**
  * Gemini frames are whole response objects, and the stream simply stops.
  * Sending a [DONE] sentinel here would be a parse error for the client.
  */
@@ -236,8 +248,9 @@ function anthropicFramer(options: { model: string; id?: string }): ClientFramer 
 /** Builds the framer for the dialect the client opened the stream in. */
 export function createClientFramer(
 	dialect: Dialect,
-	options: { model: string; id?: string },
+	options: { model: string; id?: string; responses?: boolean },
 ): ClientFramer {
+	if (options.responses) return responsesFramer()
 	switch (dialect) {
 		case "anthropic":
 			return anthropicFramer(options)

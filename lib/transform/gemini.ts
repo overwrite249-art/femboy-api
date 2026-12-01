@@ -194,6 +194,9 @@ export function openaiToGeminiRequest(body: unknown): Record<string, unknown> {
 	const input = sanitizeParsed(asRecord(body))
 	const contents: Array<Record<string, unknown>> = []
 	const systemParts: Array<Record<string, unknown>> = []
+	// Gemini keys a function response by the function's name, but an OpenAI tool
+	// message only carries the call id. Remember which name each id belonged to.
+	const callNames = new Map<string, string>()
 
 	for (const raw of asArray(input.messages)) {
 		const message = asRecord(raw)
@@ -209,12 +212,13 @@ export function openaiToGeminiRequest(body: unknown): Record<string, unknown> {
 
 		if (role === "tool" || role === "function") {
 			// Gemini keys a tool result by function name, not by call id.
-			const name = asString(message.name) || asString(message.tool_call_id)
+			const callId = asString(message.tool_call_id)
+			const name = asString(message.name) || callNames.get(callId) || callId
 			appendContent(contents, "user", [
 				{
 					functionResponse: {
 						name,
-						response: { content: asString(message.content) },
+						response: { content: textOf(message.content) },
 					},
 				},
 			])
@@ -224,9 +228,12 @@ export function openaiToGeminiRequest(body: unknown): Record<string, unknown> {
 		const parts = toGeminiParts(message.content)
 		if (role === "assistant") {
 			for (const rawCall of asArray(message.tool_calls)) {
-				const fn = asRecord(asRecord(rawCall).function)
+				const call = asRecord(rawCall)
+				const fn = asRecord(call.function)
+				const fnName = asString(fn.name)
+				if (asString(call.id) !== "") callNames.set(asString(call.id), fnName)
 				parts.push({
-					functionCall: { name: asString(fn.name), args: parseArguments(fn.arguments) },
+					functionCall: { name: fnName, args: parseArguments(fn.arguments) },
 				})
 			}
 		}
@@ -242,7 +249,8 @@ export function openaiToGeminiRequest(body: unknown): Record<string, unknown> {
 		generationConfig.stopSequences =
 			typeof input.stop === "string" ? [input.stop] : asArray(input.stop)
 	}
-	if (asString(asRecord(input.response_format).type) === "json_object") {
+	const responseFormat = asString(asRecord(input.response_format).type)
+	if (responseFormat === "json_object" || responseFormat === "json_schema") {
 		generationConfig.responseMimeType = "application/json"
 	}
 
@@ -285,6 +293,16 @@ export function openaiToGeminiRequest(body: unknown): Record<string, unknown> {
 	if (safety) out.safetySettings = safety
 
 	return out
+}
+
+/** The text of an OpenAI content value, whether a string or an array of parts. */
+function textOf(content: unknown): string {
+	if (typeof content === "string") return content
+	return asArray(content)
+		.map((raw) => asRecord(raw))
+		.filter((part) => asString(part.type) === "text")
+		.map((part) => asString(part.text))
+		.join("")
 }
 
 function appendContent(
@@ -374,6 +392,27 @@ export function geminiToOpenaiResponse(body: unknown, requestedModel?: string): 
 	}
 }
 
+/** Gemini inline/file image parts as OpenAI image_url parts. */
+function imagePartsFromGemini(parts: unknown): Array<Record<string, unknown>> {
+	const out: Array<Record<string, unknown>> = []
+	for (const raw of asArray(parts)) {
+		const part = asRecord(raw)
+		const inline = asRecord(part.inlineData ?? part.inline_data)
+		const mimeType = asString(inline.mimeType ?? inline.mime_type)
+		const data = asString(inline.data)
+		if (mimeType.startsWith("image/") && data) {
+			out.push({ type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } })
+			continue
+		}
+		const file = asRecord(part.fileData ?? part.file_data)
+		const uri = asString(file.fileUri ?? file.file_uri)
+		if (uri && asString(file.mimeType ?? file.mime_type).startsWith("image/")) {
+			out.push({ type: "image_url", image_url: { url: uri } })
+		}
+	}
+	return out
+}
+
 /** Gemini generateContent request -> OpenAI chat request. */
 export function geminiToOpenaiRequest(body: unknown, model: string): Record<string, unknown> {
 	const input = sanitizeParsed(asRecord(body))
@@ -384,6 +423,12 @@ export function geminiToOpenaiRequest(body: unknown, model: string): Record<stri
 		.filter((text) => text !== "")
 		.join("\n")
 	if (systemText !== "") messages.push({ role: "system", content: systemText })
+
+	// OpenAI requires each tool message to answer a tool_call id from the
+	// preceding assistant turn. Gemini has no ids, so derive stable ones and
+	// hand them back out to the matching functionResponse, in order.
+	const pendingIds = new Map<string, string[]>()
+	let callSeq = 0
 
 	for (const raw of asArray(input.contents)) {
 		const content = asRecord(raw)
@@ -398,17 +443,35 @@ export function geminiToOpenaiRequest(body: unknown, model: string): Record<stri
 			const part = asRecord(rawPart)
 			if (part.functionResponse === undefined) continue
 			const response = asRecord(part.functionResponse)
+			const fnName = asString(response.name)
+			const queue = pendingIds.get(fnName) ?? []
 			messages.push({
 				role: "tool",
-				tool_call_id: asString(response.name),
-				name: asString(response.name),
+				tool_call_id: queue.shift() ?? fnName,
+				name: fnName,
 				content: JSON.stringify(response.response ?? {}),
 			})
 		}
 
 		const { text, toolCalls } = fromGeminiParts(content.parts)
-		if (text === "" && toolCalls.length === 0) continue
-		const message: Record<string, unknown> = { role, content: text === "" ? null : text }
+		for (const call of toolCalls) {
+			const fnName = asString(asRecord(call.function).name)
+			const id = `call_${++callSeq}_${fnName.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}`
+			call.id = id
+			const queue = pendingIds.get(fnName) ?? []
+			queue.push(id)
+			pendingIds.set(fnName, queue)
+		}
+		// Inline images used to be dropped, so a vision request reached an
+		// OpenAI channel as text only.
+		const images = role === "user" ? imagePartsFromGemini(content.parts) : []
+		if (text === "" && toolCalls.length === 0 && images.length === 0) continue
+		const message: Record<string, unknown> = {
+			role,
+			content: images.length > 0
+				? [...(text !== "" ? [{ type: "text", text }] : []), ...images]
+				: text === "" ? null : text,
+		}
 		if (toolCalls.length > 0) message.tool_calls = toolCalls
 		messages.push(message)
 	}
@@ -504,6 +567,7 @@ export function createGeminiStreamTranslator(options: {
 	const created = nowSeconds()
 	let sentRole = false
 	let toolCount = 0
+	let sawToolCall = false
 	let finished = false
 	let usageMetadata: Record<string, unknown> = {}
 
@@ -543,7 +607,9 @@ export function createGeminiStreamTranslator(options: {
 				out.push(chunk({ tool_calls: [{ ...call, index: toolCount++ }] }))
 			}
 
-			const reason = finishReasonFromGemini(candidate.finishReason, toolCalls.length > 0)
+			if (toolCalls.length > 0) sawToolCall = true
+			// The call and the finish reason often arrive in different frames.
+			const reason = finishReasonFromGemini(candidate.finishReason, sawToolCall)
 			if (reason) {
 				finished = true
 				out.push(chunk({}, reason))

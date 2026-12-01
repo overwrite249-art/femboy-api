@@ -208,7 +208,9 @@ export function openaiToAnthropicRequest(body: unknown): Record<string, unknown>
 			const block = {
 				type: "tool_result",
 				tool_use_id: asString(message.tool_call_id),
-				content: asString(message.content),
+				// OpenAI allows an array of text parts here; flattening it to
+				// asString() used to send an empty result.
+				content: textOf(message.content),
 			}
 			appendMessage(messages, "user", [block])
 			continue
@@ -263,6 +265,36 @@ export function openaiToAnthropicRequest(body: unknown): Record<string, unknown>
 	if (choice) out.tool_choice = choice
 
 	return out
+}
+
+/** The text of an OpenAI content value, whether a string or an array of parts. */
+function textOf(content: unknown): string {
+	if (typeof content === "string") return content
+	return asArray(content)
+		.map((raw) => asRecord(raw))
+		.filter((part) => asString(part.type) === "text")
+		.map((part) => asString(part.text))
+		.join("")
+}
+
+/** Anthropic image blocks as OpenAI image_url parts; other blocks are dropped. */
+function imagePartsFromAnthropic(content: unknown): Array<Record<string, unknown>> {
+	const parts: Array<Record<string, unknown>> = []
+	for (const raw of asArray(content)) {
+		const block = asRecord(raw)
+		if (asString(block.type) !== "image") continue
+		const source = asRecord(block.source)
+		const kind = asString(source.type)
+		if (kind === "base64") {
+			const mediaType = asString(source.media_type)
+			const data = asString(source.data)
+			if (mediaType && data) parts.push({ type: "image_url", image_url: { url: `data:${mediaType};base64,${data}` } })
+		} else if (kind === "url") {
+			const url = asString(source.url)
+			if (url) parts.push({ type: "image_url", image_url: { url } })
+		}
+	}
+	return parts
 }
 
 function appendMessage(
@@ -384,9 +416,17 @@ export function anthropicToOpenaiRequest(body: unknown): Record<string, unknown>
 		}
 
 		const { text, toolCalls, reasoning } = fromAnthropicBlocks(message.content)
-		if (text === "" && toolCalls.length === 0 && reasoning === "") continue
+		const images = role === "user" ? imagePartsFromAnthropic(message.content) : []
+		if (text === "" && toolCalls.length === 0 && reasoning === "" && images.length === 0) continue
 
-		const converted: Record<string, unknown> = { role, content: text }
+		// Images used to be dropped silently, so a vision request reached an
+		// OpenAI channel as text only. Keep them as image_url parts.
+		const converted: Record<string, unknown> = {
+			role,
+			content: images.length > 0
+				? [...(text !== "" ? [{ type: "text", text }] : []), ...images]
+				: text,
+		}
 		if (toolCalls.length > 0) {
 			converted.tool_calls = toolCalls
 			if (text === "") converted.content = null
@@ -574,6 +614,15 @@ export function createAnthropicStreamTranslator(options: {
 					const usage = asRecord(payload.usage)
 					if (usage.output_tokens !== undefined) {
 						completionTokens = asNumber(usage.output_tokens)
+					}
+					// Newer API versions report final, cumulative input and cache
+					// counts here too; prefer them over the message_start figures.
+					if (usage.input_tokens !== undefined) promptTokens = asNumber(usage.input_tokens)
+					if (usage.cache_read_input_tokens !== undefined) {
+						cachedTokens = asNumber(usage.cache_read_input_tokens)
+					}
+					if (usage.cache_creation_input_tokens !== undefined) {
+						cacheWriteTokens = asNumber(usage.cache_creation_input_tokens)
 					}
 					const reason = finishReasonFromAnthropic(asRecord(payload.delta).stop_reason)
 					if (!reason) return []

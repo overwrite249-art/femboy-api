@@ -135,3 +135,17 @@ export function startOfUtcHour(date: Date = new Date()): Date {
 		),
 	)
 }
+
+/**
+ * Hour-bucket bounds for a "YYYYMM" month: ["YYYY-MM", next month's "YYYY-MM").
+ * Hour buckets sort lexically, so this is an exact, index-friendly range.
+ */
+export function rollupRange(month: string): { from: string; to: string } {
+	const match = /^(\d{4})(\d{2})$/.exec(month) ?? /^(\d{4})-(\d{2})$/.exec(month)
+	const now = new Date()
+	const year = match ? Number(match[1]) : now.getUTCFullYear()
+	const index = match ? Number(match[2]) - 1 : now.getUTCMonth()
+	const start = new Date(Date.UTC(year, index, 1))
+	const end = new Date(Date.UTC(year, index + 1, 1))
+	return { from: start.toISOString().slice(0, 7), to: end.toISOString().slice(0, 7) }
+}

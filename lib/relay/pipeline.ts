@@ -41,12 +41,14 @@ import { billedModelFor, computeQuota } from "../usage/billing.ts"
 import { resolvePricing, usageSemanticFor } from "../pricing/index.ts"
 import { buildUpstreamHeaders } from "../http/headers.ts"
 import { errorSseChunk, jsonResponse, streamResponse } from "../http/respond.ts"
-import { GatewayError, fromUpstream, malformedUpstreamBody } from "../http/errors.ts"
+import { GatewayError, fromUpstream, malformedUpstreamBody, notImplemented } from "../http/errors.ts"
 import { asNumber, asRecord, sanitizeParsed } from "../util/json.ts"
 import { nowMs } from "../util/time.ts"
 import {
 	createStreamTranslator,
 	dialectFor,
+	isOpenaiOnlyEndpoint,
+	isResponsesEndpoint,
 	providerAuthHeaders,
 	sseEventStream,
 	transformRequest,
@@ -124,10 +126,23 @@ function estimatePromptTokens(body: Record<string, unknown>): number {
 }
 
 function estimateCompletionTokens(body: Record<string, unknown>): number {
-	const asked = asNumber(body.max_tokens) || asNumber(body.max_completion_tokens)
+	const asked =
+		asNumber(body.max_tokens) ||
+		asNumber(body.max_completion_tokens) ||
+		// Responses API and Gemini spell the same ceiling differently.
+		asNumber(body.max_output_tokens) ||
+		asNumber(asRecord(body.generationConfig).maxOutputTokens)
 	// A caller may ask for a very large ceiling it will never reach. Reserving
 	// against the request would deny service to a solvent account.
 	return Math.min(Math.max(0, asked), 4096)
+}
+
+function speaksOpenai(channel: { type: string }): boolean {
+	try {
+		return dialectFor(channel.type) === "openai"
+	} catch {
+		return false
+	}
 }
 
 function rawUsageOf(dialect: Dialect, parsed: Record<string, unknown>): unknown {
@@ -250,9 +265,18 @@ export async function relay(input: RelayInput): Promise<Response> {
 				maxAttempts: input.maxAttempts ?? Math.max(1, Math.min(ceiling, requestedAttempts)),
 				budgetMs: input.budgetMs,
 				random: input.random,
+				// Only OpenAI-dialect channels can serve Responses/search bodies, so
+				// other channels are skipped at election instead of failing (and
+				// being penalised by the breaker) after the fact.
+				accept: isOpenaiOnlyEndpoint(endpoint) ? speaksOpenai : undefined,
 			},
 			async (context: AttemptContext) => {
 				const wire = dialectFor(context.channel.type)
+				// Responses/search bodies have no translation into another dialect;
+				// sending one to Anthropic or Gemini would be a confusing upstream 400.
+				if (isOpenaiOnlyEndpoint(endpoint) && wire !== "openai") {
+					throw notImplemented(`this endpoint needs an OpenAI-compatible channel, not ${context.channel.type}`)
+				}
 				const upstreamBody = transformRequest({
 					from: clientDialect,
 					to: wire,
@@ -343,13 +367,15 @@ export async function relay(input: RelayInput): Promise<Response> {
 			throw malformedUpstreamBody("upstream returned no body for a streamed request")
 		}
 
+		const responsesStream = isResponsesEndpoint(endpoint) && wire === "openai" && clientDialect === "openai"
 		const translator = createStreamTranslator({
 			from: wire,
 			model,
 			id: requestId,
 			suppressUsageFrame: input.usageInjected === true,
+			responses: responsesStream,
 		})
-		const framer = createClientFramer(clientDialect, { model, id: requestId })
+		const framer = createClientFramer(clientDialect, { model, id: requestId, responses: responsesStream })
 		const reader = sseEventStream(response.body).getReader()
 		const encoder = new TextEncoder()
 
@@ -434,7 +460,7 @@ export async function relay(input: RelayInput): Promise<Response> {
 					// OpenAI's finish_reason precedes its usage-only frame.
 					// Only [DONE]/EOF terminates that wire format.
 					if ((wire === "openai" && result.value.data.trim() === "[DONE]") ||
-						(wire !== "openai" && translator.done())) {
+						((wire !== "openai" || responsesStream) && translator.done())) {
 						await finishStream(controller, "success")
 						return
 					}

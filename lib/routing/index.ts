@@ -37,6 +37,8 @@ export type SelectionRequest = {
 	/** Channels already tried in this request. */
 	excludeChannelIds?: string[]
 	random?: () => number
+	/** Extra eligibility rule, e.g. "must speak the OpenAI dialect". */
+	accept?: (channel: ChannelDoc) => boolean
 }
 
 export type Selection = {
@@ -73,6 +75,7 @@ export async function selectChannel(request: SelectionRequest): Promise<Selectio
 		random: request.random,
 		group,
 		model,
+		accept: request.accept,
 	})
 
 	if (request.affinityHash) {
@@ -100,6 +103,7 @@ async function electAndVerify(
 		random?: () => number
 		group: string
 		model: string
+		accept?: (channel: ChannelDoc) => boolean
 	},
 ): Promise<ChannelDoc> {
 	let pool = candidates
@@ -116,7 +120,8 @@ async function electAndVerify(
 
 		const channel = await collection.findOne({ _id: elected.channelId })
 		// The cache said yes; the channel itself is the authority.
-		if (channel && serves(channel, options.group, options.model)) return channel
+		if (channel && serves(channel, options.group, options.model) &&
+			(!options.accept || options.accept(channel))) return channel
 
 		pool = pool.filter((c) => c.channelId !== elected.channelId)
 	}

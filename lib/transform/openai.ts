@@ -41,7 +41,10 @@ export type NormalizedRequest = {
  * it accepts, and duplicating its rules here only creates a second, wrong
  * specification. What is checked is what the gateway itself depends on.
  */
-export function normalizeOpenaiRequest(body: unknown, options: { chat?: boolean } = {}): NormalizedRequest {
+export function normalizeOpenaiRequest(
+	body: unknown,
+	options: { chat?: boolean; injectUsage?: boolean } = {},
+): NormalizedRequest {
 	if (!isPlainObject(body)) throw invalidRequest("request body must be a JSON object")
 	const input = sanitizeParsed({ ...body })
 
@@ -62,7 +65,9 @@ export function normalizeOpenaiRequest(body: unknown, options: { chat?: boolean 
 
 	const stream = input.stream === true
 	let usageInjected = false
-	if (stream) {
+	// The Responses API always reports usage on response.completed and
+	// rejects chat's stream_options.include_usage, so it is opt-out here.
+	if (stream && options.injectUsage !== false) {
 		const existing = asRecord(input.stream_options)
 		if (existing.include_usage !== true) {
 			input.stream_options = { ...existing, include_usage: true }
@@ -149,6 +154,58 @@ export function createOpenaiStreamTranslator(options: {
 
 		usage(): Record<string, unknown> {
 			return Object.keys(usage).length > 0 ? usage : usageFromOpenai({})
+		},
+
+		done(): boolean {
+			return finished
+		},
+	}
+}
+
+/**
+ * Responses API stream handling.
+ *
+ * The Responses stream is a sequence of typed events (response.created,
+ * response.output_text.delta, ..., response.completed), not chat chunks, so it
+ * is forwarded event for event. Two things still change on the way through:
+ * the model name inside the embedded response object is rewritten to the one
+ * the client asked for (GW-013), and usage is captured from the terminal
+ * event so the request is billed for what the upstream reported.
+ */
+export function createResponsesStreamTranslator(options: { model: string }): OpenaiStreamTranslator {
+	let finished = false
+	let usage: Record<string, unknown> = {}
+
+	return {
+		handle(event: SseEvent): Array<Record<string, unknown>> {
+			if (event.data.trim() === SSE_DONE) {
+				finished = true
+				return []
+			}
+			const payload = parseSseData<Record<string, unknown>>(event.data)
+			if (!isPlainObject(payload)) return []
+
+			const type = asString(payload.type) || asString(event.event)
+			if (type !== "" && payload.type === undefined) payload.type = type
+
+			const response = asRecord(payload.response)
+			if (isPlainObject(payload.response)) {
+				if (asString(response.model) !== "") response.model = options.model
+				if (isPlainObject(response.usage)) usage = response.usage
+			}
+			if (
+				type === "response.completed" ||
+				type === "response.failed" ||
+				type === "response.incomplete" ||
+				type === "error"
+			) {
+				finished = true
+			}
+			return [payload]
+		},
+
+		usage(): Record<string, unknown> {
+			return usage
 		},
 
 		done(): boolean {

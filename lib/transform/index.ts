@@ -33,6 +33,7 @@ import {
 } from "./gemini.ts"
 import {
 	createOpenaiStreamTranslator,
+	createResponsesStreamTranslator,
 	openaiResponsePassthrough,
 	usageFromOpenai,
 } from "./openai.ts"
@@ -59,6 +60,25 @@ export type Endpoint =
 	| "audio.translations"
 	| "moderations"
 	| "rerank"
+	| "responses"
+	| "responses.compact"
+	| "search"
+
+/**
+ * Endpoints whose bodies and streams are OpenAI-specific shapes with no chat
+ * equivalent. They can only be served by an OpenAI-dialect channel and are
+ * forwarded as-is rather than translated.
+ */
+const OPENAI_ONLY_ENDPOINTS = new Set<Endpoint>(["responses", "responses.compact", "search"])
+
+export function isOpenaiOnlyEndpoint(endpoint: Endpoint): boolean {
+	return OPENAI_ONLY_ENDPOINTS.has(endpoint)
+}
+
+/** True for the Responses API family, whose stream is typed events, not chunks. */
+export function isResponsesEndpoint(endpoint: Endpoint): boolean {
+	return endpoint === "responses" || endpoint === "responses.compact"
+}
 
 /**
  * Channel type -> wire dialect.
@@ -117,6 +137,12 @@ export function upstreamUrlFor(
 		const settings = asRecord(channel.config)
 		const apiVersion = asString(settings.apiVersion) || config.azureDefaultApiVersion
 		// Azure addresses a deployment, which need not share the model's name.
+		// The Responses API is not deployment-scoped on Azure; the model travels
+		// in the body like it does on OpenAI.
+		if (isResponsesEndpoint(endpoint)) {
+			const path = endpoint === "responses.compact" ? "/openai/responses/compact" : "/openai/responses"
+			return `${base}${path}?api-version=${encodeURIComponent(apiVersion)}`
+		}
 		const deployment = asString(asRecord(settings.deployments)[model]) || model
 		const suffix = azureSuffix(endpoint)
 		return `${base}/openai/deployments/${encodeURIComponent(deployment)}${suffix}?api-version=${encodeURIComponent(apiVersion)}`
@@ -171,6 +197,12 @@ function openaiSuffix(endpoint: Endpoint): string {
 			return "/v1/moderations"
 		case "rerank":
 			return "/v1/rerank"
+		case "responses":
+			return "/v1/responses"
+		case "responses.compact":
+			return "/v1/responses/compact"
+		case "search":
+			return "/v1/alpha/search"
 		case "countTokens":
 			return "/v1/chat/completions"
 		default:
@@ -186,10 +218,16 @@ function azureSuffix(endpoint: Endpoint): string {
 			return "/completions"
 		case "images.generations":
 			return "/images/generations"
+		case "images.edits":
+			return "/images/edits"
 		case "audio.speech":
 			return "/audio/speech"
 		case "audio.transcriptions":
 			return "/audio/transcriptions"
+		case "audio.translations":
+			return "/audio/translations"
+		case "moderations":
+			return "/moderations"
 		default:
 			return "/chat/completions"
 	}
@@ -299,7 +337,10 @@ export function createStreamTranslator(args: {
 	model: string
 	id?: string
 	suppressUsageFrame?: boolean
+	/** Responses API: typed events, forwarded rather than re-chunked. */
+	responses?: boolean
 }): AnyStreamTranslator {
+	if (args.responses) return createResponsesStreamTranslator({ model: args.model })
 	switch (args.from) {
 		case "anthropic":
 			return createAnthropicStreamTranslator({ model: args.model, id: args.id })

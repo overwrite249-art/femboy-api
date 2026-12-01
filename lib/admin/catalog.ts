@@ -42,13 +42,15 @@ import { invalidRequest, notFound } from "../http/errors.ts"
 import { K } from "../redis/keys.ts"
 import { redisDel, redisGetJson, redisSetJson } from "../redis/client.ts"
 import { invalidateAbilities } from "../routing/abilities.ts"
+import { invalidateMappings } from "../routing/mapping.ts"
 import {
 	PRICING_VERSION,
 	normalizeModelName,
 	quotaToUsd,
 } from "../pricing/index.ts"
 import { randomAlphanumeric, randomHex, sha256Hex } from "../util/crypto.ts"
-import { monthBucket } from "../util/time.ts"
+import { monthBucket, rollupRange } from "../util/time.ts"
+export { rollupRange } from "../util/time.ts"
 import { enforceAttemptLimit } from "../ratelimit/index.ts"
 import { quotaAmount, QUOTA_LEDGER_VERSION } from "../quota/index.ts"
 
@@ -95,7 +97,11 @@ export async function listPricing(): Promise<ModelPricingDoc[]> {
 export async function upsertPricing(
 	input: Record<string, unknown>,
 ): Promise<ModelPricingDoc> {
-	const model = name(input.model ?? input._id, "model")
+	// Lookups use the normalised name (lower-case, vendor prefix stripped), so
+	// a row saved as "GPT-4o" or "openai/gpt-4o" was never found and the
+	// override silently did nothing.
+	const model = normalizeModelName(name(input.model ?? input._id, "model"))
+	if (!model) throw invalidRequest("model is required", "model")
 	const doc: Record<string, unknown> = {
 		modelRatio: positive(input.modelRatio, "modelRatio"),
 		completionRatio: positive(input.completionRatio, "completionRatio"),
@@ -122,7 +128,7 @@ export async function upsertPricing(
 }
 
 export async function deletePricing(model: string): Promise<void> {
-	await (await modelPricing()).deleteOne({ _id: model })
+	await (await modelPricing()).deleteOne({ _id: { $in: [...new Set([model, normalizeModelName(model)])] } })
 	await redisDel(pricingCacheKey(model))
 }
 
@@ -152,12 +158,16 @@ export async function upsertMapping(
 	}
 	if (channelId) doc.channelId = channelId
 	await (await modelMappings()).updateOne({ _id: id }, { $set: doc }, true)
+	// The global table is cached separately from abilities; without this an
+	// edit took up to CHANNEL_CACHE_TTL_SEC to apply.
+	await invalidateMappings()
 	await invalidateAbilities()
 	return doc
 }
 
 export async function deleteMapping(id: string): Promise<void> {
 	await (await modelMappings()).deleteOne({ _id: id })
+	await invalidateMappings()
 	await invalidateAbilities()
 }
 
@@ -346,7 +356,15 @@ export type UsageSummary = {
 export async function usageSummary(
 	bucketPrefix = monthBucket(),
 ): Promise<UsageSummary> {
-	const rows = await (await usageRollups()).find({}, { limit: 5000 })
+	// Month buckets are "YYYYMM" but rollup rows are bucketed by ISO hour
+	// ("YYYY-MM-DDTHH"), so the old startsWith() never matched and every
+	// summary read zero. Query the month's hour range directly instead of
+	// scanning an unsorted, capped page of every rollup ever written.
+	const { from, to } = rollupRange(bucketPrefix)
+	const rows = await (await usageRollups()).find(
+		{ bucket: { $gte: from, $lt: to } },
+		{ limit: 100_000 },
+	)
 	const summary: UsageSummary = {
 		bucketPrefix,
 		requests: 0,
@@ -360,7 +378,6 @@ export async function usageSummary(
 
 	const byModel = new Map<string, { requests: number; quota: number }>()
 	for (const row of rows as UsageRollupDoc[]) {
-		if (!String(row.bucket).startsWith(bucketPrefix.slice(0, 6))) continue
 		if (row.scope === "model") {
 			const entry = byModel.get(row.key) ?? { requests: 0, quota: 0 }
 			entry.requests += row.requests

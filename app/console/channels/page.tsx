@@ -563,15 +563,33 @@ export default function ChannelsPage() {
 										value={form.type}
 										onChange={(event) => set("type", event.target.value)}
 									>
-										<option value="openai">openai</option>
-										<option value="azure">azure</option>
-										<option value="anthropic">anthropic</option>
-										<option value="gemini">gemini</option>
-										<option value="vertex">vertex</option>
-										<option value="deepseek">deepseek</option>
-										<option value="groq">groq</option>
-										<option value="openrouter">openrouter</option>
-										<option value="ollama">ollama</option>
+										<optgroup label="Chat providers">
+											<option value="openai">openai</option>
+											<option value="azure">azure</option>
+											<option value="anthropic">anthropic</option>
+											<option value="gemini">gemini</option>
+											<option value="vertex">vertex</option>
+											<option value="openrouter">openrouter</option>
+											<option value="deepseek">deepseek</option>
+											<option value="xai">xai</option>
+											<option value="mistral">mistral</option>
+											<option value="groq">groq</option>
+											<option value="cohere">cohere</option>
+											<option value="moonshot">moonshot</option>
+											<option value="qwen">qwen</option>
+											<option value="zhipu">zhipu</option>
+											<option value="baidu">baidu</option>
+											<option value="ollama">ollama</option>
+										</optgroup>
+										<optgroup label="Async media tasks">
+											<option value="midjourney">midjourney</option>
+											<option value="suno">suno</option>
+											<option value="kling">kling</option>
+											<option value="jimeng">jimeng</option>
+											<option value="vidu">vidu</option>
+											<option value="dify">dify</option>
+											<option value="video">video</option>
+										</optgroup>
 									</select>
 								</div>
 								<div className="field field-wide">

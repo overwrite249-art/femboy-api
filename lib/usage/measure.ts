@@ -56,10 +56,13 @@ function num(value: unknown): number {
 }
 
 /** Recognises the payload shape rather than trusting the caller's claim. */
-export function detectUsageShape(raw: unknown): "openai" | "anthropic" | "gemini" | "unknown" {
+export function detectUsageShape(raw: unknown): "openai" | "anthropic" | "gemini" | "responses" | "unknown" {
 	const r = asRecord(raw)
 	if (!r) return "unknown"
 	if ("promptTokenCount" in r || "candidatesTokenCount" in r || "totalTokenCount" in r) return "gemini"
+	// OpenAI's Responses API (and gpt-image) also say input_tokens/output_tokens,
+	// but count inclusively and itemise in *_details. Anthropic never sends those.
+	if ("input_tokens_details" in r || "output_tokens_details" in r) return "responses"
 	if ("input_tokens" in r || "output_tokens" in r) return "anthropic"
 	if ("prompt_tokens" in r || "completion_tokens" in r) return "openai"
 	return "unknown"
@@ -71,12 +74,16 @@ function fromOpenAi(r: Record<string, unknown>): NormalizedUsage {
 	const cached = num(promptDetails.cached_tokens)
 	const audioPrompt = num(promptDetails.audio_tokens)
 	const image = num(promptDetails.image_tokens)
+	// Translated Anthropic streams carry cache writes here; they are inside
+	// prompt_tokens and must keep their write premium.
+	const cacheWrite = num(promptDetails.cache_creation_tokens)
 	return {
 		...EMPTY_USAGE,
 		// Already inclusive.
 		promptTokens: num(r.prompt_tokens),
 		completionTokens: num(r.completion_tokens),
 		cachedTokens: cached,
+		cacheWrite5mTokens: cacheWrite,
 		audioPromptTokens: audioPrompt,
 		imageTokens: image,
 		audioCompletionTokens: num(completionDetails.audio_tokens),
@@ -103,6 +110,22 @@ function fromAnthropic(r: Record<string, unknown>): NormalizedUsage {
 		cachedTokens: cacheRead,
 		cacheWrite5mTokens: resolved5m,
 		cacheWrite1hTokens: write1h,
+		toolCalls: {},
+	}
+}
+
+/** Responses API usage: inclusive input, with cached and reasoning itemised. */
+function fromResponses(r: Record<string, unknown>): NormalizedUsage {
+	const inputDetails = asRecord(r.input_tokens_details) ?? {}
+	const outputDetails = asRecord(r.output_tokens_details) ?? {}
+	return {
+		...EMPTY_USAGE,
+		promptTokens: num(r.input_tokens),
+		completionTokens: num(r.output_tokens),
+		cachedTokens: num(inputDetails.cached_tokens),
+		imageTokens: num(inputDetails.image_tokens),
+		audioPromptTokens: num(inputDetails.audio_tokens),
+		reasoningTokens: num(outputDetails.reasoning_tokens),
 		toolCalls: {},
 	}
 }
@@ -139,6 +162,8 @@ export function normalizeUsage(raw: unknown, semantic: UsageSemantic = "inclusiv
 			return fromAnthropic(r)
 		case "gemini":
 			return fromGemini(r)
+		case "responses":
+			return fromResponses(r)
 		default:
 			break
 	}

@@ -327,6 +327,11 @@ export type TaskDoc = {
 	progress: string
 	quota: number
 	quotaSettled: boolean
+	/** Whether the submitting key had its own cap (so a refund restores it too). */
+	tokenLimited?: boolean
+	/** Set once, atomically, when a failed job's charge is returned. */
+	quotaRefunded?: boolean
+	refundedAt?: Date
 	submitTime: Date
 	startTime?: Date
 	finishTime?: Date

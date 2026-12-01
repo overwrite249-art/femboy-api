@@ -22,14 +22,20 @@ export type ModelCard = {
 /** Distinct model names the group can reach, sorted for a stable response. */
 export async function listModelsForGroup(group: string): Promise<string[]> {
 	const collection = await channels()
-	const enabled = await collection.find({ status: "enabled", autoDisabled: false })
+	// `autoDisabled: false` would not match rows that never had the field, and
+	// an auto-disabled channel is already status "disabled".
+	const enabled = await collection.find({ status: "enabled" })
 
 	const names = new Set<string>()
 	for (const channel of enabled) {
+		if (channel.autoDisabled === true) continue
+		// Same grant rule as routing (serves()): an empty group list offers the
+		// channel to nobody, and "*" offers it to everyone. The old check had
+		// both backwards, so /v1/models disagreed with what actually routed.
 		const groups = Array.isArray(channel.groups) ? channel.groups : []
-		if (groups.length > 0 && !groups.includes(group)) continue
+		if (!groups.includes(group) && !groups.includes("*")) continue
 		for (const model of Array.isArray(channel.models) ? channel.models : []) {
-			if (typeof model === "string" && model !== "") names.add(model)
+			if (typeof model === "string" && model !== "" && model !== "*") names.add(model)
 		}
 	}
 

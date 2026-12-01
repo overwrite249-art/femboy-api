@@ -28,7 +28,7 @@ import { GatewayError, forbidden, fromUpstream, malformedUpstreamBody, noChannel
 import { redactProviderValue, sanitizeProviderError } from "../http/redact.ts"
 import { asRecord, safeJsonParse } from "../util/json.ts"
 import { isTaskSubmitPathAllowed, prepareTaskBody } from "./policy.ts"
-import { errorResponse, jsonResponse } from "../http/respond.ts"
+import { errorResponse, jsonResponse, withGatewayHeaders } from "../http/respond.ts"
 import { finalizeQuota, preConsumedQuota, releaseQuota, reserveQuota } from "../quota/index.ts"
 import { enforceRequestLimits, enforceSuccessWindow } from "../ratelimit/index.ts"
 import { readLimitedBytes } from "../relay/passthrough.ts"
@@ -208,6 +208,7 @@ export async function handleTaskSubmit(
 				channelKeyId: usedKeyId,
 				model,
 				quota,
+				tokenLimited: !identity.unlimitedQuota,
 				properties: { bytes: bytes.byteLength, contentType },
 			})
 
@@ -252,7 +253,7 @@ export async function handleTaskSubmit(
 				: payload
 			rewritten.task_id = task.taskId
 
-			const headers = filterDownstreamHeaders(response.headers)
+			const headers = withGatewayHeaders(filterDownstreamHeaders(response.headers), requestId)
 			headers.set("content-type", "application/json")
 			headers.set("x-request-id", requestId)
 			return new Response(JSON.stringify(rewritten), { status: 200, headers })

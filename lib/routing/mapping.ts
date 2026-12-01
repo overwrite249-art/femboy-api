@@ -14,7 +14,7 @@
 import { config } from "../config/env.ts"
 import { modelMappings } from "../db/index.ts"
 import type { ChannelDoc } from "../db/types.ts"
-import { redisGetJson, redisSetJson } from "../redis/client.ts"
+import { redisDel, redisGetJson, redisSetJson } from "../redis/client.ts"
 import { K } from "../redis/keys.ts"
 
 export type ResolvedModel = {
@@ -25,6 +25,11 @@ export type ResolvedModel = {
 }
 
 const GLOBAL_CACHE_KEY = `${K.channel("__model_map__")}:global`
+
+/** Drops the cached global mapping table; call after any mapping write. */
+export async function invalidateMappings(): Promise<void> {
+	await redisDel(GLOBAL_CACHE_KEY).catch(() => undefined)
+}
 
 async function globalMappings(): Promise<Record<string, string>> {
 	const cached = await redisGetJson<Record<string, string>>(GLOBAL_CACHE_KEY).catch(() => null)

@@ -53,6 +53,7 @@ export type RetryRequest = {
 	maxAttempts?: number
 	budgetMs?: number
 	random?: () => number
+	accept?: (channel: ChannelDoc) => boolean
 }
 
 /**
@@ -96,15 +97,24 @@ export async function withChannelRetry<T>(
 		if (deadline.expired && lastError) throw lastError
 
 		// Selection failures are terminal: no channel is available now, and
-		// trying again in a few milliseconds will not change that.
-		const selection = await selectChannel({
-			group: request.group,
-			model: request.model,
-			attempt: i,
-			affinityHash: request.affinityHash,
-			excludeChannelIds: triedChannels,
-			random: request.random,
-		})
+		// trying again in a few milliseconds will not change that. After a real
+		// attempt has failed, though, "no other channel" is not the story - the
+		// caller needs the upstream error that actually ended the request.
+		let selection: Awaited<ReturnType<typeof selectChannel>>
+		try {
+			selection = await selectChannel({
+				group: request.group,
+				model: request.model,
+				attempt: i,
+				affinityHash: request.affinityHash,
+				excludeChannelIds: triedChannels,
+				random: request.random,
+				accept: request.accept,
+			})
+		} catch (error) {
+			if (lastError) throw lastError
+			throw error
+		}
 
 		const channelId = selection.channel._id
 		let key: SelectedKey

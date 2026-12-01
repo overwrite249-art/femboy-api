@@ -52,8 +52,23 @@ export function applyCors(headers: Headers, origin: string | null): void {
 		"authorization, content-type, x-api-key, x-goog-api-key, anthropic-version, anthropic-beta, openai-beta, mj-api-secret, accept",
 	)
 	headers.set("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+	// Without this a browser client cannot read the request id or error code.
+	headers.set("access-control-expose-headers", "x-fbapi-request-id, x-fbapi-error-code, retry-after, x-request-id")
 	headers.set("access-control-max-age", "86400")
 	if (origin) headers.append("vary", "origin")
+}
+
+/**
+ * Adds the gateway's security and CORS headers to a header set built from an
+ * upstream response. Byte-faithful relays construct their own Response, and
+ * without this they reached browsers with no CORS headers at all.
+ */
+export function withGatewayHeaders(headers: Headers, requestId?: string): Headers {
+	for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value)
+	if (requestId) headers.set("x-fbapi-request-id", sanitizeHeaderValue(requestId))
+	headers.set("cache-control", "no-store")
+	applyCors(headers, null)
+	return headers
 }
 
 export function jsonResponse(body: unknown, init: ResponseInit2 = {}): Response {

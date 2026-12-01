@@ -71,7 +71,10 @@ export default function TokensPage() {
 		userId: "",
 		name: "",
 		quota: "",
-		unlimited: false,
+		// A key with neither a cap nor "unlimited" has a 0-unit budget and is
+		// refused on its first request, so the safe default is "no per-key cap"
+		// (the owner's balance still limits spending).
+		unlimited: true,
 		allowedModels: "",
 		expiresAt: "",
 		allowedIps: "",
@@ -99,6 +102,11 @@ export default function TokensPage() {
 	function create(event: FormEvent) {
 		event.preventDefault()
 		void run(async () => {
+			if (!form.unlimited && !(Number(form.quota) > 0)) {
+				throw new Error(
+					"Set a quota for this key, or allow it to use the owner's balance without a per-key cap.",
+				)
+			}
 			const body: Record<string, unknown> = {
 				userId: form.userId,
 				name: form.name,
@@ -124,7 +132,7 @@ export default function TokensPage() {
 				userId: "",
 				name: "",
 				quota: "",
-				unlimited: false,
+				unlimited: true,
 				allowedModels: "",
 				expiresAt: "",
 				allowedIps: "",

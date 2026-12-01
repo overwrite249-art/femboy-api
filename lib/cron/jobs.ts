@@ -26,9 +26,10 @@ import { rebuildAbilities } from "../routing/abilities.ts"
 import { upstreamFetch } from "../upstream/fetch.ts"
 import { buildUpstreamHeaders } from "../http/headers.ts"
 import { dialectFor, providerAuthHeaders, transformRequest, upstreamUrlFor } from "../transform/index.ts"
-import { monthBucket } from "../util/time.ts"
+import { monthBucket, rollupRange } from "../util/time.ts"
 import { flushQuotaSettlements } from "../quota/index.ts"
 import { invalidateTokenCache } from "../auth/authenticate.ts"
+
 
 /**
  * Moves buffered usage rows into MongoDB.
@@ -51,14 +52,16 @@ export async function flushUsage(): Promise<Record<string, unknown>> {
 /** Drains the buffer, then reports the current month's totals. */
 export async function rollupUsage(): Promise<Record<string, unknown>> {
 	const drained = await flushUsage()
-	const bucketPrefix = monthBucket()
-	const rows = await (await usageRollups()).find({ scope: "user" })
+	// Hour buckets look like "2026-12-01T13"; the old prefix check compared
+	// against the year only, so the "month" totals were the whole year.
+	const { from, to } = rollupRange(monthBucket())
+	const rows = await (await usageRollups()).find({ scope: "user", bucket: { $gte: from, $lt: to } })
 
 	let requests = 0
 	let errors = 0
 	let quota = 0
 	for (const row of rows) {
-		if (typeof row.bucket !== "string" || !row.bucket.startsWith(bucketPrefix.slice(0, 4))) continue
+		if (typeof row.bucket !== "string") continue
 		requests += Number(row.requests) || 0
 		errors += Number(row.errors) || 0
 		quota += Number(row.quota) || 0
@@ -143,12 +146,22 @@ export async function healthCheck(): Promise<Record<string, unknown>> {
 
 	async function probe(channel: Record<string, unknown>): Promise<void> {
 		const channelId = String(channel._id)
+		// Task platforms (Midjourney, Suno, ...) have no chat endpoint to ping.
+		// Probing them with a chat body failed every time and fed the breaker
+		// until the auto-disable threshold switched working channels off.
+		try {
+			dialectFor(String(channel.type))
+		} catch {
+			results.push({ channelId, ok: true, detail: "skipped: task platform has no chat probe" })
+			return
+		}
+		const listed = Array.isArray(channel.models)
+			? channel.models.find((entry): entry is string => typeof entry === "string" && entry !== "" && entry !== "*")
+			: undefined
 		const model =
 			(typeof channel.testModel === "string" && channel.testModel !== ""
 				? channel.testModel
-				: Array.isArray(channel.models) && typeof channel.models[0] === "string"
-					? channel.models[0]
-					: config.channelTestModel) || config.channelTestModel
+				: listed ?? config.channelTestModel) || config.channelTestModel
 
 		if (model === "") {
 			results.push({ channelId, ok: false, detail: "no test model configured" })
