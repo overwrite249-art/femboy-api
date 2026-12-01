@@ -1,5 +1,6 @@
 /**
- * Sign-in surfaces for the console: password login, sign-out, and GitHub OAuth.
+ * Sign-in surfaces for the console: password login, sign-out, and OAuth/OIDC
+ * sign-in through any provider in oauth-providers.ts.
  *
  * These endpoints are the one place in the project that issues a session, so
  * they are also the one place that has to be careful about a few browser-only
@@ -30,6 +31,15 @@ import { enforceAttemptLimit } from "../ratelimit/index.ts"
 import { randomHex, sha256Hex, timingSafeEqualHex } from "../util/crypto.ts"
 import { asRecord, readLimitedText, safeJsonParse } from "../util/json.ts"
 import { recordAudit } from "./audit.ts"
+import {
+	OAUTH_PROVIDERS,
+	identityKey,
+	oauthConfigured,
+	oauthCredentials,
+	oauthLabel,
+	oauthProvider,
+} from "./oauth-providers.ts"
+import type { OAuthEndpoints, OAuthProfile, OAuthProvider } from "./oauth-providers.ts"
 import { assertPasswordAcceptable, hashPassword, needsPasswordUpgrade, verifyPassword } from "./password.ts"
 import {
 	clearedSessionCookies,
@@ -52,9 +62,6 @@ const STATE_TTL_MS = 10 * 60 * 1000
 const OAUTH_TIMEOUT_MS = 10_000
 const MAX_BODY_BYTES = 64 * 1024
 
-const GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
-const GITHUB_TOKEN = "https://github.com/login/oauth/access_token"
-const GITHUB_USER = "https://api.github.com/user"
 
 /** Advisory counter, keyed by hashed address. Not a substitute for a slow hash. */
 function attemptKey(ipHash: string): string {
@@ -230,87 +237,162 @@ async function currentSession(req: Request): Promise<Response> {
 }
 
 // ---------------------------------------------------------------------------
-// GitHub OAuth
+// OAuth / OpenID Connect (GitHub, Google, Discord, Microsoft, GitLab, ...)
 // ---------------------------------------------------------------------------
 
-function githubConfigured(): void {
-	if (!config.githubClientId || !config.githubClientSecret) {
-		throw configurationError("GitHub sign-in is not configured")
-	}
-	if (!config.publicBaseUrl) {
-		throw configurationError("PUBLIC_BASE_URL must be set for OAuth callbacks")
+function providerFor(id: string): OAuthProvider {
+	const provider = oauthProvider(id)
+	if (!provider) throw invalidRequest(`unknown sign-in provider "${id.slice(0, 40)}"`)
+	if (!oauthConfigured(provider)) throw configurationError(`${oauthLabel(provider)} sign-in is not configured`)
+	if (!config.publicBaseUrl) throw configurationError("PUBLIC_BASE_URL must be set for OAuth callbacks")
+	return provider
+}
+
+function callbackUrl(provider: OAuthProvider): string {
+	return `${config.publicBaseUrl}/api/auth/${provider.id}/callback`
+}
+
+async function endpointsFor(provider: OAuthProvider): Promise<OAuthEndpoints> {
+	try {
+		return typeof provider.endpoints === "function" ? await provider.endpoints() : provider.endpoints
+	} catch {
+		throw configurationError(`${oauthLabel(provider)} sign-in is misconfigured`)
 	}
 }
 
-async function githubStart(req: Request): Promise<Response> {
-	githubConfigured()
+function base64Url(bytes: Uint8Array): string {
+	return Buffer.from(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+async function pkceChallenge(verifier: string): Promise<string> {
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))
+	return base64Url(new Uint8Array(digest))
+}
+
+async function oauthStart(req: Request, providerId: string): Promise<Response> {
+	const provider = providerFor(providerId)
 	const ipHash = await hashIp(getClientIp(req.headers))
 	await enforceAttemptLimit(`oauth:att:${ipHash}`, 20, ATTEMPT_WINDOW_SEC,
 		"too many sign-in attempts, try again later")
 	const url = new URL(req.url)
+	const endpoints = await endpointsFor(provider)
+	const { clientId } = oauthCredentials(provider)
+
+	// ?link=1 attaches the provider to the signed-in account instead of
+	// signing in. The session is bound into the state now and re-checked on
+	// the callback, so a link cannot be completed in someone else's browser.
+	let linkUserId: string | undefined
+	if (url.searchParams.get("link") === "1") {
+		const session = await readSession(req)
+		const linker = session ? await (await users()).findOne({ _id: session.sub }) : null
+		if (!session || !linker || linker.status !== "enabled" || sessionRetired(session.iat, linker.sessionsValidAfter)) {
+			throw forbidden("sign in before linking another sign-in method")
+		}
+		linkUserId = linker._id
+	}
+
+	const codeVerifier = provider.pkce ? base64Url(crypto.getRandomValues(new Uint8Array(32))) : undefined
 	const state: OAuthStateDoc = {
 		_id: randomHex(16),
-		provider: "github",
-		redirect: safeRedirect(url.searchParams.get("redirect")),
+		provider: provider.id,
+		redirect: linkUserId ? "/console/settings" : safeRedirect(url.searchParams.get("redirect")),
 		createdAt: new Date(),
 		expiresAt: new Date(Date.now() + STATE_TTL_MS),
+		...(codeVerifier ? { codeVerifier } : {}),
+		...(linkUserId ? { linkUserId } : {}),
 	}
 	await (await oauthStates()).insertOne(state)
 
-	const authorize = new URL(GITHUB_AUTHORIZE)
-	authorize.searchParams.set("client_id", config.githubClientId)
-	authorize.searchParams.set("redirect_uri", `${config.publicBaseUrl}/api/auth/github/callback`)
-	authorize.searchParams.set("scope", "read:user user:email")
+	const authorize = new URL(endpoints.authorize)
+	authorize.searchParams.set("client_id", clientId)
+	authorize.searchParams.set("redirect_uri", callbackUrl(provider))
+	authorize.searchParams.set("response_type", "code")
+	authorize.searchParams.set("scope", provider.scopes.join(provider.scopeSeparator ?? " "))
 	authorize.searchParams.set("state", state._id)
-	authorize.searchParams.set("allow_signup", "false")
+	if (codeVerifier) {
+		authorize.searchParams.set("code_challenge", await pkceChallenge(codeVerifier))
+		authorize.searchParams.set("code_challenge_method", "S256")
+	}
+	for (const [name, value] of Object.entries(provider.extraAuthorize ?? {})) {
+		authorize.searchParams.set(name, value)
+	}
 	return redirectTo(authorize.toString(), [oauthStateCookie(state._id, STATE_TTL_MS / 1000)])
 }
 
-async function exchangeCode(code: string): Promise<string> {
-	const response = await fetch(GITHUB_TOKEN, {
+async function exchangeCode(provider: OAuthProvider, endpoints: OAuthEndpoints, code: string, codeVerifier?: string): Promise<string> {
+	const { clientId, clientSecret } = oauthCredentials(provider)
+	const form = new URLSearchParams({
+		grant_type: "authorization_code",
+		code,
+		redirect_uri: callbackUrl(provider),
+	})
+	if (codeVerifier) form.set("code_verifier", codeVerifier)
+	const headers: Record<string, string> = {
+		accept: "application/json",
+		"content-type": "application/x-www-form-urlencoded",
+		"user-agent": "femboy-api",
+	}
+	if (provider.tokenAuth === "basic") {
+		headers.authorization = "Basic " + Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(clientSecret)}`).toString("base64")
+		form.set("client_id", clientId)
+	} else {
+		form.set("client_id", clientId)
+		form.set("client_secret", clientSecret)
+	}
+	const response = await fetch(endpoints.token, {
 		method: "POST",
-		headers: { accept: "application/json", "content-type": "application/json" },
-		body: JSON.stringify({
-			client_id: config.githubClientId,
-			client_secret: config.githubClientSecret,
-			code,
-			redirect_uri: `${config.publicBaseUrl}/api/auth/github/callback`,
-		}),
+		headers,
+		body: form.toString(),
+		redirect: "error",
 		signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS),
 	})
 	const text = await response.text()
-	const parsed = asRecord(safeJsonParse<unknown>(text))
+	let parsed: Record<string, unknown> = {}
+	try {
+		parsed = asRecord(safeJsonParse<unknown>(text))
+	} catch {
+		// Some providers answer form-encoded on error; it carries no token.
+	}
 	const token = typeof parsed.access_token === "string" ? parsed.access_token : ""
-	if (!token) throw forbidden("GitHub did not return an access token")
+	if (!token) throw forbidden(`${oauthLabel(provider)} did not return an access token`)
 	return token
 }
 
-async function fetchGithubUser(token: string): Promise<{ id: string; login: string; email: string; name: string }> {
-	const response = await fetch(GITHUB_USER, {
+async function fetchProfile(provider: OAuthProvider, endpoints: OAuthEndpoints, token: string): Promise<OAuthProfile> {
+	const { clientId } = oauthCredentials(provider)
+	const response = await fetch(endpoints.userinfo, {
 		headers: {
 			authorization: `Bearer ${token}`,
-			accept: "application/vnd.github+json",
+			accept: "application/json",
 			"user-agent": "femboy-api",
+			...(provider.userinfoHeaders?.(clientId) ?? {}),
 		},
+		redirect: "error",
 		signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS),
 	})
-	if (!response.ok) throw forbidden("GitHub rejected the profile request")
-	const profile = asRecord(safeJsonParse<unknown>(await response.text()))
-	const id = profile.id === undefined || profile.id === null ? "" : String(profile.id)
-	if (!id) throw forbidden("GitHub profile had no id")
-	return {
-		id,
-		login: typeof profile.login === "string" ? profile.login : `gh-${id}`,
-		email: typeof profile.email === "string" ? profile.email : "",
-		name: typeof profile.name === "string" ? profile.name : "",
-	}
+	if (!response.ok) throw forbidden(`${oauthLabel(provider)} rejected the profile request`)
+	const profile = provider.profile(asRecord(safeJsonParse<unknown>(await response.text())))
+	if (!profile.id || profile.id.length > 200) throw forbidden(`${oauthLabel(provider)} profile had no id`)
+	return profile
 }
 
-async function githubCallback(req: Request): Promise<Response> {
-	githubConfigured()
+/** Finds the account linked to a provider identity (GitHub also via the legacy field). */
+async function findLinkedUser(providerId: string, accountId: string): Promise<UserDoc | null> {
+	const collection = await users()
+	const linked = await collection.findOne({ identities: identityKey(providerId, accountId) })
+	if (linked) return linked
+	return providerId === "github" ? await collection.findOne({ githubId: accountId }) : null
+}
+
+async function oauthCallback(req: Request, providerId: string): Promise<Response> {
+	const provider = providerFor(providerId)
 	const url = new URL(req.url)
 	const code = url.searchParams.get("code") ?? ""
 	const stateId = url.searchParams.get("state") ?? ""
+	// The user pressed "cancel" at the provider: send them back, not to JSON.
+	if (!code && url.searchParams.get("error")) {
+		return redirectTo("/login?error=cancelled", [oauthStateCookie("", 0)])
+	}
 	if (!code || !stateId) throw invalidRequest("missing code or state")
 	const browserState = readCookie(req, OAUTH_STATE_COOKIE)
 	if (!/^[a-f0-9]{32}$/.test(stateId) || !timingSafeEqualHex(stateId, browserState)) {
@@ -319,36 +401,66 @@ async function githubCallback(req: Request): Promise<Response> {
 
 	const states = await oauthStates()
 	// Claim atomically. Separate find/delete calls let concurrent callbacks both
-	// exchange the code. Expiry is in the predicate, not a post-claim check.
+	// exchange the code. Expiry and provider are in the predicate.
 	const state = await states.findOneAndUpdate(
-		{ _id: stateId, consumedAt: { $exists: false }, expiresAt: { $gt: new Date() } },
+		{ _id: stateId, provider: provider.id, consumedAt: { $exists: false }, expiresAt: { $gt: new Date() } },
 		{ $set: { consumedAt: new Date() } },
 	)
 	if (!state) throw forbidden("that sign-in attempt is no longer valid")
 
-	const profile = await fetchGithubUser(await exchangeCode(code))
+	const endpoints = await endpointsFor(provider)
+	const token = await exchangeCode(provider, endpoints, code, state.codeVerifier)
+	const profile = await fetchProfile(provider, endpoints, token)
 	const collection = await users()
 	const ipHash = await hashIp(getClientIp(req.headers))
+	const key = identityKey(provider.id, profile.id)
 
-	// Linked by immutable numeric id, never by login or email.
-	let user = await collection.findOne({ githubId: profile.id })
+	// Linking an extra sign-in method to the account that started the flow.
+	if (state.linkUserId) {
+		const session = await readSession(req)
+		if (!session || session.sub !== state.linkUserId) {
+			throw forbidden("sign in again before linking another sign-in method")
+		}
+		const owner = await findLinkedUser(provider.id, profile.id)
+		if (owner && owner._id !== state.linkUserId) {
+			throw forbidden(`that ${oauthLabel(provider)} account is already linked to another user`)
+		}
+		await collection.updateOne(
+			{ _id: state.linkUserId },
+			{ $addToSet: { identities: key }, $set: { updatedAt: new Date() } },
+		)
+		await recordAudit({
+			actorId: state.linkUserId, actorRole: session.role, action: "auth.identity.link",
+			targetType: "user", targetId: state.linkUserId, meta: { provider: provider.id }, ipHash,
+		})
+		return redirectTo(`/console/settings?linked=${encodeURIComponent(provider.id)}`, [oauthStateCookie("", 0)])
+	}
+
+	// Linked by immutable provider id, never by login or email.
+	let user = await findLinkedUser(provider.id, profile.id)
 	if (!user) {
 		if (!config.registrationEnabled) {
-			throw forbidden("this GitHub account is not linked to a user")
+			throw forbidden(`this ${oauthLabel(provider)} account is not linked to a user`)
 		}
-		let username = profile.login.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 48) || `gh-${profile.id}`
-		if (await findUserByUsername(username)) username = `${username}-${randomHex(3)}`
+		let username = (profile.login || profile.name || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 48) ||
+			`${provider.id}-${randomHex(4)}`
+		if (username === config.rootUsername || await findUserByUsername(username)) username = `${username}-${randomHex(3)}`
+		let email = profile.email || (provider.email ? await provider.email(token).catch(() => "") : "")
+		// Emails are unique; another account owning this address is not a
+		// reason to refuse sign-up, and never a reason to link.
+		if (email && await collection.findOne({ email })) email = ""
 		const created = await createUser({
 			username,
 			displayName: profile.name || username,
-			email: profile.email,
+			email,
 			role: "user",
-		}, { githubId: profile.id })
+		}, provider.id === "github" ? { githubId: profile.id } : {})
+		await collection.updateOne({ _id: created._id }, { $addToSet: { identities: key } })
 		user = created
 		await recordAudit({
 			actorId: created._id,
 			actorRole: "user",
-			action: "auth.github.register",
+			action: `auth.${provider.id}.register`,
 			targetType: "user",
 			targetId: created._id,
 			ipHash,
@@ -362,7 +474,7 @@ async function githubCallback(req: Request): Promise<Response> {
 	await recordAudit({
 		actorId: user._id,
 		actorRole: user.role,
-		action: "auth.github.login",
+		action: `auth.${provider.id}.login`,
 		targetType: "user",
 		targetId: user._id,
 		ipHash,
@@ -372,6 +484,69 @@ async function githubCallback(req: Request): Promise<Response> {
 		...sessionCookies(session.token, session.csrf),
 		oauthStateCookie("", 0),
 	])
+}
+
+/** Sign-in methods for the login page, and per-user link state for settings. */
+async function listProviders(req: Request): Promise<Response> {
+	const session = await readSession(req)
+	const user = session ? await (await users()).findOne({ _id: session.sub }) : null
+	const signedIn = Boolean(user && user.status === "enabled" && !sessionRetired(session?.iat, user.sessionsValidAfter))
+	const identities = signedIn ? (user?.identities ?? []) : []
+	const linked = (id: string) =>
+		identities.some((entry) => entry.startsWith(id + ":")) || (id === "github" && Boolean(user?.githubId))
+	return jsonResponse({
+		providers: OAUTH_PROVIDERS.map((provider) => ({
+			id: provider.id,
+			label: oauthLabel(provider),
+			enabled: oauthConfigured(provider),
+			...(signedIn ? { linked: linked(provider.id) } : {}),
+			// Only operators need the callback URL and env names.
+			...(signedIn && user && user.role !== "user"
+				? { callbackUrl: callbackUrl(provider), env: [`${provider.envPrefix}_CLIENT_ID`, `${provider.envPrefix}_CLIENT_SECRET`] }
+				: {}),
+		})),
+		passwordLogin: true,
+		registration: config.registrationEnabled,
+	}, {})
+}
+
+async function unlinkProvider(req: Request): Promise<Response> {
+	const session = await readSession(req)
+	if (!session) throw forbidden("sign in first")
+	await assertCsrf(req, session)
+	const body = await readBody(req)
+	const providerId = String(body.provider ?? "")
+	if (!oauthProvider(providerId)) throw invalidRequest("unknown sign-in provider")
+	const collection = await users()
+	const user = await collection.findOne({ _id: session.sub })
+	if (!user || user.status !== "enabled" || sessionRetired(session.iat, user.sessionsValidAfter)) {
+		throw forbidden("this account is not active")
+	}
+	const remaining = (user.identities ?? []).filter((entry) => !entry.startsWith(providerId + ":"))
+	const keepsGithub = providerId !== "github" && Boolean(user.githubId)
+	const canPassword = Boolean(user.passwordHash) || (config.rootPassword !== "" && user.username === config.rootUsername)
+	// Never strand an account with no way back in.
+	if (!canPassword && remaining.length === 0 && !keepsGithub) {
+		throw invalidRequest("set a password or link another method before removing your last sign-in method")
+	}
+	// An empty array would collide with other empty arrays in the unique
+	// multikey index, so the field is removed rather than emptied.
+	const unset: Record<string, string> = {}
+	if (remaining.length === 0) unset.identities = ""
+	if (providerId === "github") unset.githubId = ""
+	await collection.updateOne(
+		{ _id: user._id },
+		{
+			$set: { updatedAt: new Date(), ...(remaining.length > 0 ? { identities: remaining } : {}) },
+			...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
+		},
+	)
+	await recordAudit({
+		actorId: user._id, actorRole: user.role, action: "auth.identity.unlink",
+		targetType: "user", targetId: user._id, meta: { provider: providerId },
+		ipHash: await hashIp(getClientIp(req.headers)),
+	})
+	return jsonResponse({ unlinked: providerId }, {})
 }
 
 // ---------------------------------------------------------------------------
@@ -386,9 +561,11 @@ export async function handleAuthRequest(req: Request, segments: string[]): Promi
 		if (head === "register" && method === "POST") return await register(req)
 		if (head === "logout" && method === "POST") return await logout(req)
 		if (head === "session" && method === "GET") return await currentSession(req)
-		if (head === "github" && !second && method === "GET") return await githubStart(req)
-		if (head === "github" && second === "callback" && method === "GET") {
-			return await githubCallback(req)
+		if (head === "providers" && method === "GET") return await listProviders(req)
+		if (head === "unlink" && method === "POST") return await unlinkProvider(req)
+		if (oauthProvider(head) && !second && method === "GET") return await oauthStart(req, head)
+		if (oauthProvider(head) && second === "callback" && method === "GET") {
+			return await oauthCallback(req, head)
 		}
 		throw invalidRequest(`no auth route for ${method} /${segments.join("/")}`)
 	} catch (error) {

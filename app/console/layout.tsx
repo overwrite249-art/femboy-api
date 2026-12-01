@@ -35,6 +35,7 @@ import {
 import { loadSession, signOut } from "./api.ts"
 import type { ConsoleUser } from "./api.ts"
 import { SessionContext } from "./session-context.tsx"
+import { Cat } from "../components/cats.tsx"
 import { matchesSearch } from "../../lib/console/client-utils.ts"
 
 type NavEntry = {
@@ -277,7 +278,8 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 					)}
 				</nav>
 				<div className="sidebar-foot">
-					<Link href="/console/docs" className="sidebar-help">
+					<Link href="/console/docs" className="sidebar-help" style={{ position: "relative" }}>
+						<Cat className="cat-on-sidebar" pose="loaf" color="grey" />
 						<BookOpen size={18} />
 						<span className="nav-copy">
 							API reference

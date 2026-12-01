@@ -1,12 +1,22 @@
 "use client"
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
-import { Pencil, Save, ShieldCheck } from "lucide-react"
+import { Link2, Pencil, RotateCcw, Save, ShieldCheck, Unlink } from "lucide-react"
 import {
+	CopyButton,
 	ThemePicker,
 	useConfirm,
 	useToast,
 } from "../../components/interface.tsx"
+import {
+	PREFERENCE_OPTIONS,
+	resetPreferences,
+	setPreference,
+	usePreferences,
+} from "../../components/preferences.tsx"
+import type { PreferenceName } from "../../components/preferences.tsx"
+import { PROVIDER_TINT, ProviderIcon } from "../../components/provider-icons.tsx"
+import { Cat } from "../../components/cats.tsx"
 import { api } from "../api.ts"
 import { useSession } from "../session-context.tsx"
 import {
@@ -20,6 +30,202 @@ import {
 	useApi,
 } from "../ui.tsx"
 type Setting = { key: string; value: unknown }
+
+type SignInProvider = {
+	id: string
+	label: string
+	enabled: boolean
+	linked?: boolean
+	callbackUrl?: string
+	env?: string[]
+}
+
+const SWATCHES: Record<string, string> = {
+	berry: "#c41a52",
+	lavender: "#8b6fe0",
+	mint: "#2f9e76",
+	peach: "#e9783c",
+	sky: "#3b82e0",
+	plum: "#a83388",
+	mono: "#34304f",
+}
+
+const PREFERENCE_ROWS: Array<{ name: PreferenceName; title: string; hint: string }> = [
+	{ name: "accent", title: "Accent colour", hint: "Buttons, links, highlights and the welcome banner." },
+	{ name: "text", title: "Text size", hint: "Scales the whole interface." },
+	{ name: "density", title: "Density", hint: "Compact fits more rows on screen." },
+	{ name: "corners", title: "Corners", hint: "How rounded cards, buttons and fields are." },
+	{ name: "stitching", title: "Stitching", hint: "The dashed sewn edges on cards and dividers." },
+	{ name: "cats", title: "Cats", hint: "Lively cats hop around; calm ones just sit there." },
+	{ name: "motion", title: "Motion", hint: "Reduced turns off animation everywhere, cats included." },
+	{ name: "numbers", title: "Numbers", hint: "How counts and quota balances are written." },
+	{ name: "dates", title: "Dates", hint: "Timestamps in logs, keys and the audit trail." },
+]
+
+function AppearanceSettings() {
+	const prefs = usePreferences()
+	return (
+		<div className="pref-grid">
+			<div className="pref-row">
+				<div>
+					<h3>Theme</h3>
+					<p className="hint">Light, dark, or follow your system.</p>
+				</div>
+				<ThemePicker />
+			</div>
+			{PREFERENCE_ROWS.map((row) => (
+				<div className="pref-row" key={row.name}>
+					<div>
+						<h3 id={`pref-${row.name}`}>{row.title}</h3>
+						<p className="hint">{row.hint}</p>
+					</div>
+					<div className="pref-choices" role="group" aria-labelledby={`pref-${row.name}`}>
+						{PREFERENCE_OPTIONS[row.name].map(([value, label]) => (
+							<button
+								key={value}
+								type="button"
+								className="pref-choice"
+								aria-pressed={prefs[row.name] === value}
+								onClick={() => setPreference(row.name, value as never)}
+							>
+								{row.name === "accent" ? (
+									<span className="pref-swatch" style={{ background: SWATCHES[value] }} />
+								) : null}
+								{label}
+							</button>
+						))}
+					</div>
+				</div>
+			))}
+			<div className="pref-foot">
+				<p className="hint">
+					Saved in this browser only. API keys and session tokens are never
+					stored in localStorage.
+				</p>
+				<button className="btn btn-small" type="button" onClick={resetPreferences}>
+					<RotateCcw size={14} />
+					Reset appearance
+				</button>
+			</div>
+		</div>
+	)
+}
+
+function SignInMethods({ role }: { role?: string }) {
+	const notify = useToast()
+	const confirm = useConfirm()
+	const [providers, setProviders] = useState<SignInProvider[] | null>(null)
+	const [error, setError] = useState("")
+	const [reload, setReload] = useState(0)
+	useEffect(() => {
+		let cancelled = false
+		fetch("/api/auth/providers", { credentials: "same-origin" })
+			.then((response) => response.json())
+			.then((body: { providers?: SignInProvider[] }) => {
+				if (!cancelled) setProviders(body.providers ?? [])
+			})
+			.catch(() => {
+				if (!cancelled) setError("Sign-in methods could not be loaded.")
+			})
+		return () => {
+			cancelled = true
+		}
+	}, [reload])
+	useEffect(() => {
+		const linked = new URLSearchParams(window.location.search).get("linked")
+		if (linked) notify(`Linked ${linked}. You can now sign in with it.`)
+	}, [notify])
+	async function unlink(provider: SignInProvider) {
+		if (
+			!(await confirm({
+				title: `Unlink ${provider.label}?`,
+				description: `You will no longer be able to sign in to this account with ${provider.label}.`,
+				action: "Unlink",
+				danger: true,
+			}))
+		)
+			return
+		const csrf = document.cookie.split("; ").find((part) => part.startsWith("fb_csrf="))?.slice(8) ?? ""
+		const response = await fetch("/api/auth/unlink", {
+			method: "POST",
+			credentials: "same-origin",
+			headers: { "content-type": "application/json", "x-csrf-token": decodeURIComponent(csrf) },
+			body: JSON.stringify({ provider: provider.id }),
+		})
+		if (response.ok) {
+			notify(`${provider.label} unlinked.`)
+			setReload((value) => value + 1)
+			return
+		}
+		const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } }
+		setError(body.error?.message ?? "That sign-in method could not be unlinked.")
+	}
+	const operator = role === "admin" || role === "root"
+	const shown = (providers ?? []).filter((provider) => provider.enabled || operator)
+	const renderRow = (provider: SignInProvider) => (
+						<div className="provider-row" key={provider.id} data-enabled={provider.enabled}>
+							<span className="oauth-mark" style={{ ["--brand" as string]: PROVIDER_TINT[provider.id] ?? "var(--accent)" }}>
+								<ProviderIcon id={provider.id} size={20} />
+							</span>
+							<div className="provider-meta">
+								<strong>{provider.label}</strong>
+								{provider.enabled ? (
+									<span className="hint">{provider.linked ? "Linked to your account" : "Available"}</span>
+								) : (
+									<span className="hint">
+										Not configured. Set <code>{provider.env?.[0]}</code> and{" "}
+										<code>{provider.env?.[1]}</code> in Vercel.
+									</span>
+								)}
+								{operator && provider.callbackUrl ? (
+									<div className="hint">
+										Callback: <code>{provider.callbackUrl}</code>
+									</div>
+								) : null}
+							</div>
+							<div className="provider-actions">
+								{operator && provider.callbackUrl ? (
+									<CopyButton value={provider.callbackUrl} label="Copy callback" />
+								) : null}
+								{provider.enabled && provider.linked ? (
+									<button className="btn btn-small" type="button" onClick={() => unlink(provider)}>
+										<Unlink size={14} />
+										Unlink
+									</button>
+								) : provider.enabled ? (
+									<a className="btn btn-small btn-primary" href={`/api/auth/${provider.id}?link=1`}>
+										<Link2 size={14} />
+										Link
+									</a>
+								) : null}
+							</div>
+						</div>
+)
+	return (
+		<>
+			<ErrorNote message={error} />
+			{!providers ? (
+				<Loading rows={3} />
+			) : !shown.length ? (
+				<p className="hint">No sign-in providers are configured on this deployment.</p>
+			) : (
+				<div className="provider-list">
+					{shown.filter((provider) => provider.enabled).map(renderRow)}
+					{shown.some((provider) => !provider.enabled) ? (
+						<details className="provider-more">
+							<summary>
+								{shown.filter((provider) => !provider.enabled).length} more providers you can turn on
+							</summary>
+							<div className="provider-list">
+								{shown.filter((provider) => !provider.enabled).map(renderRow)}
+							</div>
+						</details>
+					) : null}
+				</div>
+			)}
+		</>
+	)
+}
 export default function SettingsPage() {
 	const list = useApi<{ settings: Setting[] }>("/api/admin/settings")
 	const user = useSession()
@@ -76,19 +282,15 @@ export default function SettingsPage() {
 				actions={<RefreshButton onClick={list.reload} loading={list.loading} />}
 			/>
 			<ErrorNote message={error || list.error} />
-			<div className="split section">
+			<section className="section" style={{ position: "relative" }}>
+				<Cat className="cat-on-settings" pose="sit" color="lavender" />
 				<Panel title="Appearance" note="This browser only">
-					<div className="appearance-row">
-						<div>
-							<h3>Theme</h3>
-							<p className="hint">Choose light, dark, or follow your system.</p>
-						</div>
-					</div>
-					<ThemePicker />
-					<p className="hint" style={{ marginTop: 16 }}>
-						Only theme and sidebar preferences are stored locally. API keys and
-						session tokens are not stored in localStorage.
-					</p>
+					<AppearanceSettings />
+				</Panel>
+			</section>
+			<div className="split section">
+				<Panel title="Sign-in methods" note="OAuth and OpenID Connect">
+					<SignInMethods role={user?.role} />
 				</Panel>
 				<Panel title="Signed-in account" note="Current session">
 					<dl className="detail-list">

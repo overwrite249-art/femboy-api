@@ -7,6 +7,7 @@ import { Menu, RotateCcw } from "lucide-react";
 import { CopyButton, Dialog, HangerMark } from "./interface.tsx";
 import { landingExamples } from "../../lib/landing/examples.ts";
 import styles from "../landing.module.css";
+import { CatRoute } from "./cats.tsx";
 
 const repository = "https://github.com/overwrite249-art/femboy-api";
 const navigation = [
@@ -203,6 +204,7 @@ export function RouteDemo() {
       </div>
       <div className={styles.rail} ref={rail}>
         <span className={styles.railBar} aria-hidden="true" />
+        <CatRoute route="rail" className="cat-on-rail" color="lavender" />
         <span
           className={styles.courier}
           data-visible={travel !== null ? "true" : "false"}

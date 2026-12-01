@@ -88,6 +88,13 @@ node --env-file=.env.local --experimental-strip-types scripts/create-admin.ts
 npm run dev
 ```
 
+**Sign in with GitHub, Google, Discord, Microsoft, GitLab, Twitch, Slack,
+LinkedIn, X, Spotify, Reddit, Facebook or any OpenID Connect provider** (Auth0,
+Okta, Keycloak, Authentik, ...). Set `<PROVIDER>_CLIENT_ID` and
+`<PROVIDER>_CLIENT_SECRET` in Vercel (see `.env.example`), register the callback
+URL shown in **Console → Settings → Sign-in methods**, and the button appears on
+the sign-in page. Signed-in users link extra providers from the same screen.
+
 **Root's password lives in Vercel.** Set `ROOT_PASSWORD` in the project's
 environment variables (Sensitive, Production + Preview) and redeploy; that value
 signs in the `root` account (`ROOT_USERNAME` to change the name) and the hash

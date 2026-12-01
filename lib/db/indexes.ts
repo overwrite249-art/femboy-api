@@ -26,6 +26,8 @@ export const INDEXES: Record<string, IndexSpec[]> = {
 		{ key: { username: 1 }, name: "uniq_username", unique: true },
 		{ key: { email: 1 }, name: "uniq_email", unique: true, sparse: true },
 		{ key: { githubId: 1 }, name: "uniq_github", unique: true, sparse: true },
+		// Multikey: no two accounts can hold the same provider identity.
+		{ key: { identities: 1 }, name: "uniq_identity", unique: true, sparse: true },
 		{ key: { status: 1, role: 1 }, name: "status_role" },
 		{ key: { affCode: 1 }, name: "uniq_aff", unique: true, sparse: true },
 	],

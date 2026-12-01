@@ -14,6 +14,7 @@ import {
   RouteDemo,
 } from "./components/landing-interactive.tsx";
 import styles from "./landing.module.css";
+import { Cat, CatRoute, PeekingCat } from "./components/cats.tsx";
 
 export const metadata = {
   title: "Femboy API — one key in, every model out",
@@ -195,6 +196,7 @@ export default function LandingPage() {
                 fetchPriority="high"
               />
               <div className={styles.heroTag}>
+                <Cat className="cat-on-tag" pose="sit" color="ginger" />
                 <span className={styles.tagString} aria-hidden="true" />
                 <span className={styles.tagHole} aria-hidden="true" />
                 <p className={styles.heroTagTitle}>femboy api</p>
@@ -454,7 +456,8 @@ export default function LandingPage() {
             <h2 id="closing-title" className={styles.display}>
               make it your gateway.
             </h2>
-            <div className={styles.heroActions}>
+            <div className={styles.heroActions} style={{ position: "relative" }}>
+              <CatRoute route="buttons" className="cat-on-buttons" color="cream" delay={2} />
               <Link href="/console" className={styles.primaryButton}>
                 Open console
                 <ArrowRight size={18} />
@@ -464,6 +467,7 @@ export default function LandingPage() {
               </Link>
             </div>
           </div>
+          <PeekingCat className="cat-peek-footer" color="tuxedo" />
         </section>
       </main>
       <footer className={styles.footer}>

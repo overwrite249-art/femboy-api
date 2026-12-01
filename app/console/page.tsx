@@ -2,6 +2,7 @@
 import Link from "next/link"
 import { Activity, ArrowUpRight, Play, ShieldCheck } from "lucide-react"
 import { CopyButton } from "../components/interface.tsx"
+import { CatRoute } from "../components/cats.tsx"
 import { useSession } from "./session-context.tsx"
 import { Quickstart, useOrigin } from "./quickstart.tsx"
 import {
@@ -110,7 +111,8 @@ export default function OverviewPage() {
 							</span>
 							<Pill tone="info">Recorded usage</Pill>
 						</div>
-						<div className="cards">
+						<div className="cards" style={{ position: "relative" }}>
+							<CatRoute route="cards" className="cat-on-cards" color="ginger" />
 							<StatCard
 								label="Total requests"
 								value={formatNumber(data.summary.requests)}

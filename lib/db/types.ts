@@ -50,6 +50,8 @@ export type UserDoc = {
 	/** Console sessions issued before this instant are refused (set on password reset). */
 	sessionsValidAfter?: Date
 	githubId?: string
+	/** Linked sign-in identities, "<provider>:<account id>". */
+	identities?: string[]
 	role: UserRole
 	status: EntityStatus
 	/** Billing group; selects the group ratio and the ability pool. */
@@ -376,8 +378,13 @@ export type SettingDoc = {
 
 export type OAuthStateDoc = {
 	_id: string
-	provider: "github"
+	/** Provider id from lib/admin/oauth-providers.ts. */
+	provider: string
 	redirect: string
+	/** PKCE verifier; kept server-side, only its S256 challenge leaves. */
+	codeVerifier?: string
+	/** Set when the flow links a provider to this already signed-in user. */
+	linkUserId?: string
 	createdAt: Date
 	/** TTL index target. */
 	expiresAt: Date

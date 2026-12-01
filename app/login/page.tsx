@@ -1,12 +1,11 @@
 import { Suspense } from "react"
-import { config } from "../../lib/config/env.ts"
+import { enabledOAuthProviders } from "../../lib/admin/oauth-providers.ts"
 import LoginForm from "./form.tsx"
 export const dynamic = "force-dynamic"
 export const metadata = { title: "Sign in · femboy api" }
 export default function LoginPage() {
-	const githubEnabled = Boolean(
-		config.githubClientId && config.githubClientSecret,
-	)
+	// Only providers with both a client id and secret configured are offered.
+	const providers = enabledOAuthProviders()
 	return (
 		<Suspense
 			fallback={
@@ -15,7 +14,7 @@ export default function LoginPage() {
 				</main>
 			}
 		>
-			<LoginForm githubEnabled={githubEnabled} />
+			<LoginForm providers={providers} />
 		</Suspense>
 	)
 }

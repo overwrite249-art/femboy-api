@@ -1,0 +1,296 @@
+/*
+ * Display preferences (Console -> Settings -> Appearance).
+ *
+ * Each preference is a data attribute on <html>, set before first paint by
+ * the boot script in app/layout.tsx. Defaults need no rules at all; every
+ * block here is an override. Accent palettes retune the same tokens the
+ * cozy theme layer uses, in light and dark.
+ */
+
+/* ----------------------------------------------------------------- accents */
+
+:root[data-accent="lavender"] {
+	--accent: #6b4fc4; --accent-hover: #5a3fb0; --accent-soft: #ece5ff; --accent-shadow: #3e2a87;
+	--banner: #b9a5f2; --nav-active: #e3d9ff; --art-backdrop: #ddd2fb; --banner-oval: #ece5ff; --toast-icon: #c9b6f2;
+}
+:root[data-accent="mint"] {
+	--accent: #1f7a5c; --accent-hover: #17654b; --accent-soft: #daf3e8; --accent-shadow: #0f4a36;
+	--banner: #8fdcbc; --nav-active: #cfeedd; --art-backdrop: #c6ead8; --banner-oval: #e0f6ec; --toast-icon: #9fe3c6;
+}
+:root[data-accent="peach"] {
+	--accent: #b9521c; --accent-hover: #9d4416; --accent-soft: #ffe6d6; --accent-shadow: #6f300e;
+	--banner: #ffb184; --nav-active: #ffdcc6; --art-backdrop: #ffd6bd; --banner-oval: #ffeadd; --toast-icon: #ffc29c;
+}
+:root[data-accent="sky"] {
+	--accent: #1f63b8; --accent-hover: #194f94; --accent-soft: #dcebff; --accent-shadow: #10386b;
+	--banner: #8ec2ff; --nav-active: #d2e5ff; --art-backdrop: #c7defc; --banner-oval: #e3efff; --toast-icon: #a9d0ff;
+}
+:root[data-accent="plum"] {
+	--accent: #8a1f6f; --accent-hover: #73185c; --accent-soft: #f7dcef; --accent-shadow: #530f42;
+	--banner: #e48cc9; --nav-active: #f4d0ea; --art-backdrop: #efc6e3; --banner-oval: #f9e3f2; --toast-icon: #f0a8d8;
+}
+:root[data-accent="mono"] {
+	--accent: #34304f; --accent-hover: #232039; --accent-soft: #e8e6ef; --accent-shadow: #131124;
+	--banner: #cfcbe0; --nav-active: #e2dfec; --art-backdrop: #dcd8e8; --banner-oval: #eceaf2; --toast-icon: #cfcbe0;
+}
+
+/* Dark theme: lighter accents on the plum canvas. */
+:root[data-theme="dark"][data-accent="lavender"] { --accent: #b9a3ff; --accent-hover: #cbb9ff; --accent-soft: #352c5e; --banner: #3b3270; --nav-active: #3d3470; --banner-rail: #b9a3ff; --banner-primary: #b9a3ff; }
+:root[data-theme="dark"][data-accent="mint"] { --accent: #7fe0b8; --accent-hover: #9debcb; --accent-soft: #1f3b33; --banner: #234a3e; --nav-active: #24443b; --banner-rail: #7fe0b8; --banner-primary: #7fe0b8; }
+:root[data-theme="dark"][data-accent="peach"] { --accent: #ffad7d; --accent-hover: #ffc29e; --accent-soft: #46302a; --banner: #55362c; --nav-active: #4b3229; --banner-rail: #ffad7d; --banner-primary: #ffad7d; }
+:root[data-theme="dark"][data-accent="sky"] { --accent: #8cc0ff; --accent-hover: #a9d0ff; --accent-soft: #233650; --banner: #253f62; --nav-active: #263b5a; --banner-rail: #8cc0ff; --banner-primary: #8cc0ff; }
+:root[data-theme="dark"][data-accent="plum"] { --accent: #f19ad6; --accent-hover: #f6b5e2; --accent-soft: #46243f; --banner: #532a4b; --nav-active: #4a2644; --banner-rail: #f19ad6; --banner-primary: #f19ad6; }
+:root[data-theme="dark"][data-accent="mono"] { --accent: #e4e1f0; --accent-hover: #ffffff; --accent-soft: #34304b; --banner: #34304b; --nav-active: #3a3653; --banner-rail: #e4e1f0; --banner-primary: #e4e1f0; }
+
+@media (prefers-color-scheme: dark) {
+	:root[data-theme="system"][data-accent="lavender"] { --accent: #b9a3ff; --accent-hover: #cbb9ff; --accent-soft: #352c5e; --banner: #3b3270; --nav-active: #3d3470; --banner-rail: #b9a3ff; --banner-primary: #b9a3ff; }
+	:root[data-theme="system"][data-accent="mint"] { --accent: #7fe0b8; --accent-hover: #9debcb; --accent-soft: #1f3b33; --banner: #234a3e; --nav-active: #24443b; --banner-rail: #7fe0b8; --banner-primary: #7fe0b8; }
+	:root[data-theme="system"][data-accent="peach"] { --accent: #ffad7d; --accent-hover: #ffc29e; --accent-soft: #46302a; --banner: #55362c; --nav-active: #4b3229; --banner-rail: #ffad7d; --banner-primary: #ffad7d; }
+	:root[data-theme="system"][data-accent="sky"] { --accent: #8cc0ff; --accent-hover: #a9d0ff; --accent-soft: #233650; --banner: #253f62; --nav-active: #263b5a; --banner-rail: #8cc0ff; --banner-primary: #8cc0ff; }
+	:root[data-theme="system"][data-accent="plum"] { --accent: #f19ad6; --accent-hover: #f6b5e2; --accent-soft: #46243f; --banner: #532a4b; --nav-active: #4a2644; --banner-rail: #f19ad6; --banner-primary: #f19ad6; }
+	:root[data-theme="system"][data-accent="mono"] { --accent: #e4e1f0; --accent-hover: #ffffff; --accent-soft: #34304b; --banner: #34304b; --nav-active: #3a3653; --banner-rail: #e4e1f0; --banner-primary: #e4e1f0; }
+}
+
+/* ---------------------------------------------------------------- text size */
+
+:root[data-text="small"] body { zoom: 0.92; }
+:root[data-text="large"] body { zoom: 1.08; }
+:root[data-text="xlarge"] body { zoom: 1.17; }
+
+/* ------------------------------------------------------------------ density */
+
+:root[data-density="compact"] .panel-body { padding: 14px 18px; }
+:root[data-density="compact"] .panel-head { padding-top: 12px; padding-bottom: 12px; }
+:root[data-density="compact"] td { padding-top: 8px; padding-bottom: 8px; }
+:root[data-density="compact"] th { padding-top: 8px; padding-bottom: 8px; }
+:root[data-density="compact"] .card { padding: 14px 16px; }
+:root[data-density="compact"] .section { margin-top: 20px; }
+:root[data-density="compact"] .btn { min-height: 34px; padding-top: 6px; padding-bottom: 6px; }
+:root[data-density="compact"] .nav-item { min-height: 36px; }
+:root[data-density="compact"] .welcome { padding-top: 40px; margin-bottom: 22px; }
+:root[data-density="compact"] input:not([type="checkbox"]):not([type="range"]),
+:root[data-density="compact"] select { min-height: 36px; }
+
+/* ------------------------------------------------------------------ corners */
+
+:root[data-corners="soft"] :is(.panel, .card, .welcome, .dialog, .auth-card, .callout, .quick-action, .feature, .job-card, .code-window, .endpoint-box) { border-radius: 14px; }
+:root[data-corners="soft"] :is(.btn, .icon-btn, .pill, .theme-picker, .segmented, .search-field, input, select, textarea) { border-radius: 10px; }
+:root[data-corners="square"] :is(.panel, .card, .welcome, .dialog, .auth-card, .callout, .quick-action, .feature, .job-card, .code-window, .endpoint-box) { border-radius: 4px; }
+:root[data-corners="square"] :is(.btn, .icon-btn, .pill, .theme-picker, .segmented, .search-field, input, select, textarea, .nav-item, .theme-picker button, .segmented button) { border-radius: 3px; }
+
+/* ---------------------------------------------------------------- stitching */
+
+:root[data-stitching="off"] :is(.card, .auth-card, .sidebar, .topbar)::after { border-color: transparent !important; }
+:root[data-stitching="off"] :is(.panel-head, .toolbar, .pagination, .dialog-head, .dialog-actions, .form-foot) { border-style: solid !important; }
+
+/* ------------------------------------------------------------------- motion */
+
+:root[data-motion="reduced"] { scroll-behavior: auto; }
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+	animation-duration: 0.001ms !important;
+	animation-iteration-count: 1 !important;
+	transition-duration: 0.001ms !important;
+}
+
+/* ------------------------------------------------------ settings page bits */
+
+.pref-grid {
+	display: grid;
+	gap: 22px;
+}
+
+.pref-row {
+	display: grid;
+	grid-template-columns: minmax(0, 220px) minmax(0, 1fr);
+	gap: 10px 22px;
+	align-items: center;
+}
+
+.pref-row h3 {
+	margin: 0;
+	font-size: 15px;
+}
+
+.pref-row .hint {
+	margin: 2px 0 0;
+}
+
+.pref-choices {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.pref-choice {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 36px;
+	padding: 6px 14px;
+	border: 1.5px solid var(--border);
+	border-radius: 999px;
+	background: var(--surface);
+	color: var(--text);
+	font: inherit;
+	font-size: 14px;
+	font-weight: 700;
+	cursor: pointer;
+}
+
+.pref-choice:hover {
+	border-color: var(--accent);
+}
+
+.pref-choice[aria-pressed="true"] {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+	color: var(--accent);
+	box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.pref-swatch {
+	width: 16px;
+	height: 16px;
+	border: 2px solid rgba(42, 37, 80, 0.5);
+	border-radius: 50%;
+}
+
+.pref-foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding-top: 6px;
+}
+
+.provider-list {
+	display: grid;
+	gap: 10px;
+}
+
+.provider-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	gap: 14px;
+	align-items: center;
+	padding: 12px 14px;
+	border: 1.5px solid var(--border);
+	border-radius: 16px;
+	background: var(--surface);
+}
+
+.provider-row[data-enabled="false"] {
+	opacity: 0.78;
+}
+
+.provider-row .oauth-mark {
+	width: 38px;
+	height: 38px;
+}
+
+.provider-meta {
+	min-width: 0;
+}
+
+.provider-meta strong {
+	display: block;
+	font-size: 15px;
+}
+
+.provider-meta code {
+	display: inline-block;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	vertical-align: bottom;
+}
+
+.provider-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	justify-content: flex-end;
+}
+
+/* ------------------------------------------------------ sign-in buttons */
+
+.oauth-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px;
+}
+
+.oauth-grid-single {
+	grid-template-columns: 1fr;
+}
+
+.oauth-btn {
+	justify-content: flex-start;
+	gap: 10px;
+	min-width: 0;
+}
+
+.oauth-btn > span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.oauth-mark {
+	display: inline-grid;
+	flex: none;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border-radius: 9px;
+	background: color-mix(in srgb, var(--brand, var(--accent)) 14%, transparent);
+	color: var(--brand, var(--accent));
+}
+
+/* On dark backgrounds brand colours like GitHub's near-black disappear, so
+   the mark sits on a light chip instead. */
+:root[data-theme="dark"] .oauth-mark {
+	background: #fffaf4;
+	box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root[data-theme="system"] .oauth-mark {
+		background: #fffaf4;
+		box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+	}
+}
+
+.provider-more {
+	margin-top: 4px;
+}
+
+.provider-more > summary {
+	cursor: pointer;
+	padding: 8px 2px;
+	color: var(--muted);
+	font-size: 14px;
+	font-weight: 700;
+}
+
+.provider-more[open] > summary {
+	margin-bottom: 8px;
+}
+
+@media (max-width: 700px) {
+	.pref-row,
+	.provider-row {
+		grid-template-columns: 1fr;
+	}
+	.provider-actions {
+		justify-content: flex-start;
+	}
+	.oauth-grid {
+		grid-template-columns: 1fr;
+	}
+}

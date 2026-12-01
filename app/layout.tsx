@@ -3,6 +3,9 @@ import localFont from "next/font/local"
 
 import "./globals.css"
 import "./cozy.css"
+import "./cats.css"
+import "./preferences.css"
+import { PREFERENCES_BOOT_SCRIPT } from "../lib/console/preferences.ts"
 import { InterfaceProvider } from "./components/interface.tsx"
 
 /**
@@ -62,7 +65,9 @@ export default function RootLayout(props: { children: ReactNode }) {
 			<head>
 				<script
 					dangerouslySetInnerHTML={{
-						__html: `try{var t=localStorage.getItem('femboy-ui-theme');document.documentElement.dataset.theme=t==='light'||t==='dark'?t:'system'}catch(e){}`,
+						__html:
+							`try{var t=localStorage.getItem('femboy-ui-theme');document.documentElement.dataset.theme=t==='light'||t==='dark'?t:'system'}catch(e){}` +
+							PREFERENCES_BOOT_SCRIPT,
 					}}
 				/>
 			</head>

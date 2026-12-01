@@ -5,6 +5,8 @@ import type { ReactNode } from "react"
 
 import { api } from "./api.ts"
 import { CopyButton } from "../components/interface.tsx"
+import { Cat } from "../components/cats.tsx"
+import { preference } from "../components/preferences.tsx"
 import { RefreshCw, Search, ChevronLeft, ChevronRight } from "lucide-react"
 
 /* ------------------------------------------------------------- formatting */
@@ -12,6 +14,9 @@ import { RefreshCw, Search, ChevronLeft, ChevronRight } from "lucide-react"
 export function formatNumber(value: unknown): string {
 	const num = typeof value === "number" ? value : Number(value ?? 0)
 	if (!Number.isFinite(num)) return "0"
+	if (preference("numbers") === "compact" && Math.abs(num) >= 1000) {
+		return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(num)
+	}
 	return num.toLocaleString("en-US")
 }
 
@@ -31,6 +36,17 @@ export function formatDate(value: unknown): string {
 	if (!value) return "\u2014"
 	const date = new Date(String(value))
 	if (Number.isNaN(date.getTime())) return String(value)
+	const mode = preference("dates")
+	if (mode === "utc") return date.toISOString().replace("T", " ").slice(0, 19) + " UTC"
+	if (mode === "relative") {
+		const seconds = Math.round((date.getTime() - Date.now()) / 1000)
+		const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+			["year", 31_536_000], ["month", 2_592_000], ["week", 604_800],
+			["day", 86_400], ["hour", 3_600], ["minute", 60], ["second", 1],
+		]
+		const [unit, size] = units.find(([, span]) => Math.abs(seconds) >= span) ?? ["second", 1]
+		return new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(Math.round(seconds / size), unit)
+	}
 	return date.toLocaleString()
 }
 
@@ -140,6 +156,7 @@ export function Empty(props: { children: ReactNode }) {
 				loading="lazy"
 				decoding="async"
 			/>
+			<Cat className="cat-in-empty" pose="sit" color="calico" />
 			{props.children}
 		</div>
 	)

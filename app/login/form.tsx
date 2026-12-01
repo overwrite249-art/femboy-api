@@ -4,14 +4,16 @@ import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
-import { ArrowLeft, Eye, EyeOff, Code2 } from "lucide-react"
+import { ArrowLeft, Eye, EyeOff } from "lucide-react"
 import { Brand, ThemePicker } from "../components/interface.tsx"
+import { PROVIDER_TINT, ProviderIcon } from "../components/provider-icons.tsx"
+import { Cat } from "../components/cats.tsx"
 import { safeRedirect } from "../../lib/http/redirect.ts"
 
 export default function LoginForm({
-	githubEnabled,
+	providers,
 }: {
-	githubEnabled: boolean
+	providers: Array<{ id: string; label: string }>
 }) {
 	const router = useRouter()
 	const params = useSearchParams()
@@ -23,6 +25,7 @@ export default function LoginForm({
 	const [busy, setBusy] = useState(false)
 	const [checking, setChecking] = useState(true)
 	const [visible, setVisible] = useState(false)
+	const oauthError = params.get("error")
 
 	useEffect(() => {
 		let cancelled = false
@@ -95,6 +98,7 @@ export default function LoginForm({
 					</p>
 				</div>
 				<figure className="auth-art-figure" aria-hidden="true">
+					<Cat className="cat-on-rack" pose="loaf" color="ginger" />
 					<img
 						src="/images/coat-rack.webp"
 						alt=""
@@ -117,9 +121,9 @@ export default function LoginForm({
 							usage for this deployment.
 						</p>
 					</div>
-					{error ? (
+					{error || oauthError ? (
 						<div className="auth-error" role="alert">
-							{error}
+							{error || "That sign-in did not complete. Try again or use your password."}
 						</div>
 					) : null}
 					<div className="field">
@@ -165,16 +169,33 @@ export default function LoginForm({
 					>
 						{busy ? "Signing in…" : checking ? "Checking session…" : "Sign in"}
 					</button>
-					{githubEnabled ? (
+					{providers.length > 0 ? (
 						<>
 							<div className="auth-divider">or continue with</div>
-							<a
-								className="btn"
-								href={"/api/auth/github?redirect=" + encodeURIComponent(next)}
+							<div
+								className={
+									"oauth-grid" + (providers.length === 1 ? " oauth-grid-single" : "")
+								}
 							>
-								<Code2 size={17} />
-								GitHub
-							</a>
+								{providers.map((provider) => (
+									<a
+										key={provider.id}
+										className="btn oauth-btn"
+										style={{ ["--brand" as string]: PROVIDER_TINT[provider.id] ?? "var(--accent)" }}
+										href={
+											"/api/auth/" +
+											provider.id +
+											"?redirect=" +
+											encodeURIComponent(next)
+										}
+									>
+										<span className="oauth-mark">
+											<ProviderIcon id={provider.id} size={17} />
+										</span>
+										<span>{provider.label}</span>
+									</a>
+								))}
+							</div>
 						</>
 					) : null}
 				</form>
