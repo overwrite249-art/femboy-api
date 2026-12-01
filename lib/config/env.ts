@@ -312,6 +312,18 @@ export const config = {
 	get githubClientSecret(): string {
 		return envStr("GITHUB_CLIENT_SECRET")
 	},
+	/**
+	 * When set, the root account's console password is this value instead of
+	 * the hash stored in MongoDB. Lets the operator reset root from the Vercel
+	 * dashboard without database access. Keep it a Sensitive variable.
+	 */
+	get rootPassword(): string {
+		return envStr("ROOT_PASSWORD")
+	},
+	/** Which account ROOT_PASSWORD signs in. Defaults to "root". */
+	get rootUsername(): string {
+		return envStr("ROOT_USERNAME", "root")
+	},
 }
 
 export type AppConfig = typeof config
@@ -380,6 +392,10 @@ export function validateConfig(): ConfigIssue[] {
 	}
 	if (config.trustedProxyHops < 0) {
 		issues.push({ name: "TRUSTED_PROXY_HOPS", problem: "must be >= 0" })
+	}
+	const rootPassword = envStr("ROOT_PASSWORD")
+	if (rootPassword && rootPassword.length < 10) {
+		issues.push({ name: "ROOT_PASSWORD", problem: "too short (need >= 10 characters)" })
 	}
 	if (envBool("ALLOW_PLAINTEXT_UPSTREAM", false) && isProduction()) {
 		issues.push({

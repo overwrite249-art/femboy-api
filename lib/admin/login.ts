@@ -27,7 +27,7 @@ import { safeRedirect } from "../http/redirect.ts"
 import { hashIp } from "../http/redact.ts"
 import { errorResponse, jsonResponse } from "../http/respond.ts"
 import { enforceAttemptLimit } from "../ratelimit/index.ts"
-import { randomHex, timingSafeEqualHex } from "../util/crypto.ts"
+import { randomHex, sha256Hex, timingSafeEqualHex } from "../util/crypto.ts"
 import { asRecord, readLimitedText, safeJsonParse } from "../util/json.ts"
 import { recordAudit } from "./audit.ts"
 import { assertPasswordAcceptable, hashPassword, needsPasswordUpgrade, verifyPassword } from "./password.ts"
@@ -111,11 +111,31 @@ async function login(req: Request): Promise<Response> {
 	await enforceAttemptLimit(key, MAX_LOGIN_ATTEMPTS, ATTEMPT_WINDOW_SEC,
 		"too many sign-in attempts, try again later")
 
-	const user = await (await users()).findOne({ username })
-	// Verify against whatever we have, including nothing: verifyPassword still
-	// runs a derivation when the record is absent, so a missing account and a
-	// wrong password cost the same.
-	const matched = await verifyPassword(password, user ?? {})
+	let user = await (await users()).findOne({ username })
+	// ROOT_PASSWORD (a Vercel env var) overrides the stored hash for root.
+	const envRoot = config.rootPassword !== "" && username === config.rootUsername
+	let matched: boolean
+	if (envRoot) {
+		// Same derivation cost as a real check, so timing reveals nothing.
+		await verifyPassword(password, {})
+		const [presented, expected] = await Promise.all([
+			sha256Hex("root-password:" + password),
+			sha256Hex("root-password:" + config.rootPassword),
+		])
+		matched = timingSafeEqualHex(presented, expected)
+		// The env password only ever grants the root role, never another account.
+		if (user && user.role !== "root") matched = false
+		// First sign-in on a fresh database: create root, but only if no root
+		// account exists yet under any name.
+		if (matched && !user && !(await (await users()).findOne({ role: "root" }))) {
+			user = await createUser({ username, role: "root", quota: 0 })
+		}
+	} else {
+		// Verify against whatever we have, including nothing: verifyPassword still
+		// runs a derivation when the record is absent, so a missing account and a
+		// wrong password cost the same.
+		matched = await verifyPassword(password, user ?? {})
+	}
 
 	if (!user || !matched || user.status !== "enabled") {
 		await recordAudit({
@@ -130,7 +150,7 @@ async function login(req: Request): Promise<Response> {
 		throw forbidden("those credentials are not valid")
 	}
 
-	if (needsPasswordUpgrade(user)) {
+	if (!envRoot && needsPasswordUpgrade(user)) {
 		const upgraded = await hashPassword(password)
 		// Never overwrite a credential changed concurrently by another operation.
 		await (await users()).updateOne(

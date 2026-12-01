@@ -49,6 +49,9 @@ async function main(): Promise<void> {
 		process.exit(1)
 	}
 
+	if (config.rootPassword && username === config.rootUsername) {
+		console.warn(`  Note: ROOT_PASSWORD is set, so ${username} signs in with that value, not this one.`)
+	}
 	const user = await findUserByUsername(username)
 	if (!user || user.status === "deleted") {
 		console.error(`No active account is named ${username}. Use bootstrap:admin to create one.`)

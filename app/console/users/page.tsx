@@ -482,8 +482,8 @@ export default function UsersPage() {
 				Accounts created here start without a console password. Use{" "}
 				<strong>Password</strong> to grant console sign-in, or issue an API key for
 				application access only. Setting a password signs out every existing
-				console session for that account. If root is locked out entirely, use{" "}
-				<code>npm run reset:password</code> from a trusted machine.
+				console session for that account. Root's password is the{" "}
+				<code>ROOT_PASSWORD</code> environment variable in Vercel when it is set.
 			</Callout>
 			<Dialog
 				open={Boolean(passwordUser)}

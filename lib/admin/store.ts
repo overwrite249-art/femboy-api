@@ -271,6 +271,12 @@ export async function updateUser(
 export async function setUserPassword(id: string, password: unknown): Promise<UserDoc> {
 	const user = await getUser(id)
 	if (user.status === "deleted") throw invalidRequest("this account has been deleted")
+	if (config.rootPassword && user.username === config.rootUsername) {
+		throw invalidRequest(
+			"this account's password is set by ROOT_PASSWORD in the Vercel environment; change it there and redeploy",
+			"password",
+		)
+	}
 	const credentials = await hashPassword(assertPasswordAcceptable(password))
 	const now = new Date()
 	await (await users()).updateOne(

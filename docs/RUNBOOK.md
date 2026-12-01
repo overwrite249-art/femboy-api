@@ -127,6 +127,14 @@ Then sign in at `/login`, add a channel, and test a small budgeted request in
 staging. Confirm current authority, balance settlement and usage delivery before
 announcing the deployment. Do not seed demo channels into production.
 
+### Resetting root's password
+
+If `ROOT_PASSWORD` is set in the Vercel project, that is root's password: edit
+it under Settings → Environment Variables and redeploy. Nothing in MongoDB needs
+to change. Existing root sessions stay valid until they expire (12 hours); to
+cut them off immediately, also run `reset:password` below or disable and
+re-enable the account.
+
 ### Resetting a lost console password (including root)
 
 There is no web "forgot password" flow on purpose. From a trusted machine that

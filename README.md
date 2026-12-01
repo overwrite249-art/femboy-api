@@ -88,9 +88,13 @@ node --env-file=.env.local --experimental-strip-types scripts/create-admin.ts
 npm run dev
 ```
 
-Locked out of root? `ADMIN_PASSWORD=... npm run reset:password -- --username root`
-resets it from a trusted machine and signs out every old session. Signed-in
-admins can also set any account's console password from **Console → Users**.
+**Root's password lives in Vercel.** Set `ROOT_PASSWORD` in the project's
+environment variables (Sensitive, Production + Preview) and redeploy; that value
+signs in the `root` account (`ROOT_USERNAME` to change the name) and the hash
+in MongoDB is ignored for it. On an empty database the first sign-in creates
+root. Without `ROOT_PASSWORD`, `ADMIN_PASSWORD=... npm run reset:password -- --username root`
+resets it from a trusted machine. Admins can set other accounts' passwords from
+**Console → Users**.
 
 The console is at `http://localhost:3000`, the API at `http://localhost:3000/v1`.
 
