@@ -43,6 +43,8 @@ export type SessionPayload = {
 	role: UserRole
 	/** Session id: the seed for this session's CSRF token. */
 	sid: string
+	/** Issued-at, so a password reset can retire every older session. */
+	iat?: number
 	exp: number
 }
 
@@ -94,6 +96,7 @@ export async function createSession(
 		username: user.username,
 		role: user.role,
 		sid,
+		iat: nowSec(),
 		exp: nowSec() + SESSION_TTL_SEC,
 	}
 	return {
@@ -126,6 +129,17 @@ export async function readSession(req: Request): Promise<SessionPayload | null> 
 	}
 }
 
+/**
+ * True when a session predates the account's last credential reset. Sessions
+ * minted before `iat` existed count as issued at 0, so a reset retires them too.
+ */
+export function sessionRetired(iat: number | undefined, validAfter: Date | undefined): boolean {
+	if (!validAfter) return false
+	const cutoff = Math.floor(new Date(validAfter).getTime() / 1000)
+	if (!Number.isFinite(cutoff)) return false
+	return (typeof iat === "number" && Number.isFinite(iat) ? iat : 0) < cutoff
+}
+
 /** Clearing a browser cookie alone would leave a copied session usable. */
 export async function revokeSession(session: SessionPayload): Promise<void> {
 	await (await getDb()).collection(COLLECTIONS.sessionRevocations).updateOne(
@@ -150,7 +164,7 @@ export async function assertCsrf(req: Request, session: SessionPayload): Promise
 	if (origin) {
 		try {
 			const parsed = new URL(origin)
-			sameOrigin = parsed.origin === origin && parsed.origin === new URL(config.publicBaseUrl).origin
+			sameOrigin = parsed.origin === origin && config.trustedOrigins.includes(parsed.origin)
 		} catch {
 			sameOrigin = false
 		}

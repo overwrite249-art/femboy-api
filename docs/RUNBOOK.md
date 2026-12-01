@@ -127,6 +127,21 @@ Then sign in at `/login`, add a channel, and test a small budgeted request in
 staging. Confirm current authority, balance settlement and usage delivery before
 announcing the deployment. Do not seed demo channels into production.
 
+### Resetting a lost console password (including root)
+
+There is no web "forgot password" flow on purpose. From a trusted machine that
+has the production `MONGODB_URI`, supply the new password privately and run:
+
+```sh
+# ADMIN_PASSWORD comes from your shell or secret manager, not the command line.
+node --env-file=.env.local --experimental-strip-types scripts/reset-password.ts --username root
+```
+
+The reset replaces the password, signs out every existing console session for
+that account, re-enables it if it was disabled (`--keep-status` skips this), and
+writes an `auth.password.reset` audit entry. Add `--revoke-keys` to disable all
+of the account's API keys too if you suspect a compromise.
+
 ## 10. Restoring after a lost working copy
 
 ```sh

@@ -270,9 +270,35 @@ export const config = {
 	get publicBaseUrl(): string {
 		const explicit = envStr("PUBLIC_BASE_URL")
 		if (explicit) return explicit.replace(/\/+$/, "")
-		const vercel = envStr("VERCEL_URL")
+		// VERCEL_URL is unique to each deployment, so it never matches the
+		// production alias a visitor actually uses. Prefer the stable hostname.
+		const production = envStr("VERCEL_PROJECT_PRODUCTION_URL")
+		if (production && envStr("VERCEL_ENV") === "production") return "https://" + production
+		const vercel = envStr("VERCEL_BRANCH_URL") || envStr("VERCEL_URL") || production
 		if (vercel) return "https://" + vercel
 		return "http://localhost:3000"
+	},
+	/**
+	 * Origins allowed to make state-changing console requests. The configured
+	 * base URL always counts; on Vercel the platform-provided hostnames for this
+	 * same deployment are added, so a preview or the per-deployment URL can sign
+	 * in without weakening the check to a prefix or wildcard match.
+	 */
+	get trustedOrigins(): string[] {
+		const origins = new Set<string>()
+		const add = (value: string) => {
+			if (!value) return
+			try {
+				origins.add(new URL(value.includes("://") ? value : "https://" + value).origin)
+			} catch {
+				// An unparsable value cannot match a browser origin anyway.
+			}
+		}
+		add(this.publicBaseUrl)
+		add(envStr("VERCEL_URL"))
+		add(envStr("VERCEL_BRANCH_URL"))
+		add(envStr("VERCEL_PROJECT_PRODUCTION_URL"))
+		return [...origins]
 	},
 	get siteName(): string {
 		return envStr("SITE_NAME", "Femboy API")

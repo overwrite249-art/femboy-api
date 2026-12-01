@@ -26,7 +26,7 @@ import { getClientIp } from "../http/headers.ts"
 import { hashIp } from "../http/redact.ts"
 import { asRecord, readLimitedText, safeJsonParse } from "../util/json.ts"
 import { randomHex } from "../util/crypto.ts"
-import { assertCsrf, readSession } from "./session.ts"
+import { assertCsrf, readSession, sessionRetired } from "./session.ts"
 
 export type AdminContext = {
 	userId: string
@@ -62,6 +62,9 @@ export async function requireAdmin(
 		const user = await (await users()).findOne({ _id: session.sub })
 		if (!user || user.status !== "enabled") {
 			throw forbidden("this account is not active")
+		}
+		if (sessionRetired(session.iat, user.sessionsValidAfter)) {
+			throw forbidden("this session has been signed out; sign in again")
 		}
 		if (ROLE_RANK[user.role] === undefined || ROLE_RANK[user.role] < ROLE_RANK[minimum]) {
 			throw forbidden("this operation requires elevated privileges")

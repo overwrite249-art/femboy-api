@@ -313,6 +313,10 @@
   transform-origin: 50% 3%;
   animation: sway 8s ease-in-out infinite;
   filter: drop-shadow(0 26px 22px rgba(120, 20, 50, 0.22));
+  /* Own compositor layer: the drop-shadow is rasterised once and the sway
+     only moves the layer, instead of repainting the filter every frame. */
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
 .heroTag {
@@ -1842,5 +1846,67 @@
 
   .hangers {
     gap: 48px 14px;
+  }
+}
+
+/* ------------------------------------------------------- performance */
+
+/* Skip layout and paint for sections that are off screen. The intrinsic size
+   is a placeholder until a section has rendered once; "auto" then remembers
+   its real height, so the scrollbar does not jump. */
+.section,
+.providersBand,
+.integrationBand,
+.closing,
+.footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 720px;
+}
+
+/* ------------------------------------------------------ scroll reveal */
+
+/* Pure CSS, scroll-driven, zero JavaScript. Browsers without view timelines
+   and anyone who prefers reduced motion simply see the content in place. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .sectionHead,
+    .label,
+    .ownershipCard,
+    .providerList li,
+    .faqList > *,
+    .closingInner {
+      animation: rise linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 42%;
+    }
+
+    .label:nth-child(2),
+    .ownershipCard:nth-child(2) {
+      animation-range: entry 6% entry 48%;
+    }
+
+    .label:nth-child(3),
+    .ownershipCard:nth-child(3) {
+      animation-range: entry 12% entry 54%;
+    }
+
+    .label:nth-child(4) {
+      animation-range: entry 18% entry 60%;
+    }
+  }
+}
+
+/* Individual translate/scale properties compose with each card's own
+   rotate() transform instead of replacing it. */
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 28px;
+    scale: 0.985;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
   }
 }

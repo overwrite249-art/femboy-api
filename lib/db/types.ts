@@ -47,6 +47,8 @@ export type UserDoc = {
 	/** PBKDF2-derived, never a raw hash of the password alone. */
 	passwordHash?: string
 	passwordSalt?: string
+	/** Console sessions issued before this instant are refused (set on password reset). */
+	sessionsValidAfter?: Date
 	githubId?: string
 	role: UserRole
 	status: EntityStatus

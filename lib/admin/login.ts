@@ -41,6 +41,7 @@ import {
 	readSession,
 	revokeSession,
 	sessionCookies,
+	sessionRetired,
 	withCookies,
 } from "./session.ts"
 import { createUser, findUserByUsername } from "./store.ts"
@@ -202,7 +203,7 @@ async function currentSession(req: Request): Promise<Response> {
 	const session = await readSession(req)
 	if (!session) return jsonResponse({ user: null }, {})
 	const user = await (await users()).findOne({ _id: session.sub })
-	if (!user || user.status !== "enabled") {
+	if (!user || user.status !== "enabled" || sessionRetired(session.iat, user.sessionsValidAfter)) {
 		return withCookies(jsonResponse({ user: null }, {}), clearedSessionCookies())
 	}
 	return jsonResponse({ user: publicUser(user) }, {})

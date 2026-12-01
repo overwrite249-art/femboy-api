@@ -21,6 +21,7 @@
     "db:indexes": "node --experimental-strip-types --no-warnings scripts/ensure-indexes.ts",
     "db:seed": "node --experimental-strip-types --no-warnings scripts/seed.ts",
     "bootstrap:admin": "node --experimental-strip-types --no-warnings scripts/create-admin.ts",
+    "reset:password": "node --experimental-strip-types --no-warnings scripts/reset-password.ts",
     "verify:billing": "node --experimental-strip-types --no-warnings scripts/verify-billing.ts",
     "check:secrets": "node --experimental-strip-types --no-warnings scripts/check-secrets.ts",
     "test:integration": "node --test --experimental-strip-types --no-warnings \"tests/integration/*.test.ts\"",
