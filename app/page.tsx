@@ -14,15 +14,19 @@ import {
   RouteDemo,
 } from "./components/landing-interactive.tsx";
 import styles from "./landing.module.css";
+import { getSiteSettings } from "../lib/site/settings.ts";
 import { Cat, CatRoute, PeekingCat } from "./components/cats.tsx";
 
-export const metadata = {
-  title: "Femboy API — one key in, every model out",
-  description:
-    "A self-hosted AI gateway for OpenAI, Anthropic, Gemini and compatible providers. Route requests, issue scoped keys and track quota on your own Vercel and MongoDB deployment.",
-};
+export async function generateMetadata() {
+  const site = await getSiteSettings();
+  return {
+    title: { absolute: `${site.branding.siteName} — ${site.branding.heroLine1} ${site.branding.heroLine2}`.trim() },
+    description:
+      "A self-hosted AI gateway for OpenAI, Anthropic, Gemini and compatible providers. Route requests, issue scoped keys and track quota on your own Vercel and MongoDB deployment.",
+  };
+}
 
-const repository = "https://github.com/overwrite249-art/femboy-api";
+const DEFAULT_REPOSITORY = "https://github.com/overwrite249-art/femboy-api";
 
 const stages = [
   {
@@ -147,7 +151,12 @@ function Barcode({ className }: { className?: string }) {
   );
 }
 
-export default function LandingPage() {
+// Copy and section toggles come from Console -> Site settings.
+export const dynamic = "force-dynamic";
+
+export default async function LandingPage() {
+  const site = await getSiteSettings();
+  const repository = site.branding.repositoryUrl || DEFAULT_REPOSITORY;
   return (
     <div className={styles.site}>
       <a className="skip-link" href="#landing-content">
@@ -159,18 +168,21 @@ export default function LandingPage() {
           <span className={styles.heroRail} aria-hidden="true" />
           <div className={`${styles.shell} ${styles.heroGrid}`}>
             <div className={styles.heroCopy}>
-              <p className={styles.heroNote}>an AI gateway you host yourself</p>
+              {site.branding.tagline ? (
+                <p className={styles.heroNote}>{site.branding.tagline}</p>
+              ) : null}
               <h1 id="hero-title" className={styles.display}>
-                one key in.
-                <br />
-                every model out.
+                {site.branding.heroLine1}
+                {site.branding.heroLine2 ? (
+                  <>
+                    <br />
+                    {site.branding.heroLine2}
+                  </>
+                ) : null}
               </h1>
-              <p className={styles.lead}>
-                Point an OpenAI, Anthropic or Gemini client at your own
-                deployment, and it routes to the provider accounts you
-                configured. Scoped keys, quotas and usage live in one calm
-                console.
-              </p>
+              {site.branding.heroDescription ? (
+                <p className={styles.lead}>{site.branding.heroDescription}</p>
+              ) : null}
               <div className={styles.heroActions}>
                 <Link href="/console" className={styles.primaryButton}>
                   Open console
@@ -199,7 +211,7 @@ export default function LandingPage() {
                 <Cat className="cat-on-tag" pose="sit" color="ginger" />
                 <span className={styles.tagString} aria-hidden="true" />
                 <span className={styles.tagHole} aria-hidden="true" />
-                <p className={styles.heroTagTitle}>femboy api</p>
+                <p className={styles.heroTagTitle}>{site.branding.siteName}</p>
                 <p className={styles.heroTagKicker}>self-hosted AI gateway</p>
                 <dl className={styles.heroTagList}>
                   <div>
@@ -224,10 +236,11 @@ export default function LandingPage() {
             </div>
           </div>
           <p className={styles.heroWordmark} aria-hidden="true">
-            femboy
+            {site.branding.siteName.split(" ")[0].slice(0, 12)}
           </p>
         </section>
 
+        {site.landing.showRoutingDemo ? (
         <section
           id="routing"
           className={`${styles.shell} ${styles.section}`}
@@ -245,7 +258,9 @@ export default function LandingPage() {
           </div>
           <RouteDemo />
         </section>
+        ) : null}
 
+        {site.landing.showSteps ? (
         <section
           id="steps"
           className={`${styles.shell} ${styles.section}`}
@@ -276,7 +291,9 @@ export default function LandingPage() {
             ))}
           </ol>
         </section>
+        ) : null}
 
+        {site.landing.showProviders ? (
         <section
           className={styles.providersBand}
           aria-labelledby="providers-title"
@@ -299,7 +316,9 @@ export default function LandingPage() {
             </div>
           </div>
         </section>
+        ) : null}
 
+        {site.landing.showOwnership ? (
         <section
           className={`${styles.shell} ${styles.section}`}
           aria-labelledby="control-title"
@@ -332,7 +351,9 @@ export default function LandingPage() {
             ))}
           </div>
         </section>
+        ) : null}
 
+        {site.landing.showSdkSamples ? (
         <section
           id="integration"
           className={styles.integrationBand}
@@ -371,7 +392,9 @@ export default function LandingPage() {
             <LandingExamples />
           </div>
         </section>
+        ) : null}
 
+        {site.landing.showSetup ? (
         <section
           id="deploy"
           className={`${styles.shell} ${styles.section}`}
@@ -415,7 +438,9 @@ export default function LandingPage() {
             </ol>
           </div>
         </section>
+        ) : null}
 
+        {site.landing.showFaq ? (
         <section
           id="questions"
           className={`${styles.shell} ${styles.section}`}
@@ -449,6 +474,7 @@ export default function LandingPage() {
             </div>
           </div>
         </section>
+        ) : null}
 
         <section className={styles.closing} aria-labelledby="closing-title">
           <span className={styles.heroRail} aria-hidden="true" />
@@ -498,8 +524,15 @@ export default function LandingPage() {
           </nav>
           <div className={styles.footerNote}>
             <p>
-              Bring your own accounts, and review your providers' terms before
-              production use.
+              {site.branding.footerNote}
+              {site.branding.supportUrl ? (
+                <>
+                  {" "}
+                  <a href={site.branding.supportUrl} target="_blank" rel="noreferrer noopener">
+                    Get support
+                  </a>
+                </>
+              ) : null}
             </p>
             <Barcode className={styles.footerBarcode} />
           </div>

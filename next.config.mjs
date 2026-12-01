@@ -1,5 +1,30 @@
 import { fileURLToPath } from "node:url"
 
+/**
+ * Content-Security-Policy for every page. Scripts and styles may only come
+ * from this origin; Next.js needs inline bootstrap scripts and React style
+ * attributes, hence 'unsafe-inline' (no 'unsafe-eval' in production). No
+ * plugins, no framing, forms only post back here, and fetch() only talks to
+ * this origin. Development keeps eval for React Refresh.
+ */
+const isDev = process.env.NODE_ENV !== "production"
+const CSP = [
+	"default-src 'self'",
+	`script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
+	"style-src 'self' 'unsafe-inline'",
+	"img-src 'self' data: blob: https:",
+	"font-src 'self' data:",
+	`connect-src 'self'${isDev ? " ws: wss:" : ""}`,
+	"media-src 'self' blob: data:",
+	"object-src 'none'",
+	"base-uri 'self'",
+	"form-action 'self'",
+	"frame-ancestors 'none'",
+	"manifest-src 'self'",
+	"worker-src 'self' blob:",
+	...(isDev ? [] : ["upgrade-insecure-requests"]),
+].join("; ")
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
 	outputFileTracingRoot: fileURLToPath(new URL(".", import.meta.url)),
@@ -45,6 +70,10 @@ const nextConfig = {
 					},
 					{ key: "Cross-Origin-Opener-Policy", value: "same-origin" },
 					{ key: "X-Robots-Tag", value: "noindex, nofollow" },
+					{ key: "Content-Security-Policy", value: CSP },
+					{ key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), browsing-topics=(), payment=(), usb=()" },
+					{ key: "Cross-Origin-Resource-Policy", value: "same-origin" },
+					{ key: "X-DNS-Prefetch-Control", value: "off" },
 				],
 			},
 		]

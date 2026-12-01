@@ -41,6 +41,7 @@ import { nowMs } from "../util/time.ts"
 import { dialectFor, providerAuthHeaders, upstreamUrlFor } from "../transform/index.ts"
 import type { Endpoint } from "../transform/index.ts"
 import { redactProviderValue, sanitizeProviderError } from "../http/redact.ts"
+import { assertServiceOpen } from "../site/settings.ts"
 
 export type PassthroughUpstream = (
 	url: string,
@@ -112,6 +113,7 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 	const call = input.upstream ?? upstreamFetch
 
 	assertModelAllowed(identity, model)
+	await assertServiceOpen(identity.role)
 
 	const directives = effectiveDirectives(auth)
 	const group = identity.role === "user" ? identity.group : directives.group || identity.group

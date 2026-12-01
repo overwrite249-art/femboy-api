@@ -79,3 +79,30 @@ export const DEFAULT_PREFERENCES: Preferences = {
 export const PREFERENCES_BOOT_SCRIPT = `try{var p=JSON.parse(localStorage.getItem('${PREFERENCES_KEY}')||'{}')}catch(e){p={}}var a=${JSON.stringify(
 	Object.fromEntries(Object.entries(PREFERENCE_OPTIONS).map(([name, options]) => [name, options.map(([key]) => key)])),
 )},f=${JSON.stringify(DEFAULT_PREFERENCES)},d=document.documentElement.dataset;for(var k in a){d[k]=p&&a[k].indexOf(p[k])>=0?p[k]:f[k]}`
+
+/**
+ * Boot script with operator defaults (Site settings) for visitors who have
+ * not chosen their own. Values are whitelisted enums; "<" is escaped anyway so
+ * nothing can close the inline <script>.
+ */
+export function preferencesBootScript(defaults: { theme?: string; accent?: string; cats?: string } = {}): string {
+	const themes = ["system", "light", "dark"]
+	const theme = themes.includes(defaults.theme ?? "") ? defaults.theme : "system"
+	const fallback: Record<string, string> = { ...DEFAULT_PREFERENCES }
+	for (const name of ["accent", "cats"] as const) {
+		const value = defaults[name]
+		const allowed = PREFERENCE_OPTIONS[name].map(([key]) => key) as readonly string[]
+		if (value && allowed.includes(value)) fallback[name] = value
+	}
+	const allowed = Object.fromEntries(
+		Object.entries(PREFERENCE_OPTIONS).map(([name, options]) => [name, options.map(([key]) => key)]),
+	)
+	const json = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c")
+	return (
+		`try{var t=localStorage.getItem('femboy-ui-theme')}catch(e){t=null}` +
+		`document.documentElement.dataset.theme=t==='light'||t==='dark'||t==='system'?t:${json(theme)};` +
+		`try{var p=JSON.parse(localStorage.getItem('${PREFERENCES_KEY}')||'{}')}catch(e){p={}}` +
+		`var a=${json(allowed)},f=${json(fallback)},d=document.documentElement.dataset;` +
+		`for(var k in a){d[k]=p&&a[k].indexOf(p[k])>=0?p[k]:f[k]}`
+	)
+}

@@ -12,8 +12,14 @@ import { safeRedirect } from "../../lib/http/redirect.ts"
 
 export default function LoginForm({
 	providers,
+	registration = false,
+	notice = "",
+	hidePassword = false,
 }: {
 	providers: Array<{ id: string; label: string }>
+	registration?: boolean
+	notice?: string
+	hidePassword?: boolean
 }) {
 	const router = useRouter()
 	const params = useSearchParams()
@@ -26,6 +32,10 @@ export default function LoginForm({
 	const [checking, setChecking] = useState(true)
 	const [visible, setVisible] = useState(false)
 	const oauthError = params.get("error")
+	const [mode, setMode] = useState<"signin" | "signup">("signin")
+	const [email, setEmail] = useState("")
+	// Operators can still reach the password form when it is hidden.
+	const showPassword = !hidePassword || params.get("password") === "1"
 
 	useEffect(() => {
 		let cancelled = false
@@ -50,12 +60,14 @@ export default function LoginForm({
 		setBusy(true)
 		setError("")
 		try {
-			const response = await fetch("/api/auth/login", {
+			const response = await fetch(mode === "signup" ? "/api/auth/register" : "/api/auth/login", {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				credentials: "same-origin",
 				redirect: "error",
-				body: JSON.stringify({ username, password }),
+				body: JSON.stringify(
+					mode === "signup" ? { username, password, email: email || undefined } : { username, password },
+				),
 			})
 			if (response.ok) {
 				router.replace(next)
@@ -114,8 +126,8 @@ export default function LoginForm({
 				</Link>
 				<form className="auth-card" onSubmit={submit}>
 					<div className="auth-head">
-						<span className="auth-kicker">Console access</span>
-						<h1 className="auth-title">Sign in</h1>
+						<span className="auth-kicker">{mode === "signup" ? "New here" : "Console access"}</span>
+						<h1 className="auth-title">{mode === "signup" ? "Create an account" : "Sign in"}</h1>
 						<p>
 							The console manages provider channels, gateway keys, balances and
 							usage for this deployment.
@@ -126,6 +138,8 @@ export default function LoginForm({
 							{error || "That sign-in did not complete. Try again or use your password."}
 						</div>
 					) : null}
+					{showPassword ? (
+						<>
 					<div className="field">
 						<label htmlFor="username">Username</label>
 						<input
@@ -138,6 +152,20 @@ export default function LoginForm({
 							maxLength={64}
 						/>
 					</div>
+					{mode === "signup" ? (
+						<div className="field">
+							<label htmlFor="email">Email <span className="hint">(optional)</span></label>
+							<input
+								id="email"
+								name="email"
+								type="email"
+								autoComplete="email"
+								value={email}
+								onChange={(event) => setEmail(event.target.value)}
+								maxLength={254}
+							/>
+						</div>
+					) : null}
 					<div className="field">
 						<label htmlFor="password">Password</label>
 						<div className="password-field">
@@ -145,7 +173,8 @@ export default function LoginForm({
 								id="password"
 								name="password"
 								type={visible ? "text" : "password"}
-								autoComplete="current-password"
+								autoComplete={mode === "signup" ? "new-password" : "current-password"}
+								minLength={mode === "signup" ? 10 : undefined}
 								value={password}
 								onChange={(event) => setPassword(event.target.value)}
 								required
@@ -167,11 +196,15 @@ export default function LoginForm({
 						type="submit"
 						disabled={busy || checking}
 					>
-						{busy ? "Signing in…" : checking ? "Checking session…" : "Sign in"}
+						{busy
+							? mode === "signup" ? "Creating account…" : "Signing in…"
+							: checking ? "Checking session…" : mode === "signup" ? "Create account" : "Sign in"}
 					</button>
+						</>
+					) : null}
 					{providers.length > 0 ? (
 						<>
-							<div className="auth-divider">or continue with</div>
+							{showPassword ? <div className="auth-divider">or continue with</div> : null}
 							<div
 								className={
 									"oauth-grid" + (providers.length === 1 ? " oauth-grid-single" : "")
@@ -198,6 +231,22 @@ export default function LoginForm({
 							</div>
 						</>
 					) : null}
+					{registration && showPassword ? (
+						<p className="auth-switch">
+							{mode === "signup" ? "Already have an account?" : "No account yet?"}{" "}
+							<button
+								type="button"
+								className="link-button"
+								onClick={() => {
+									setMode(mode === "signup" ? "signin" : "signup")
+									setError("")
+								}}
+							>
+								{mode === "signup" ? "Sign in" : "Create one"}
+							</button>
+						</p>
+					) : null}
+					{notice ? <p className="auth-notice">{notice}</p> : null}
 				</form>
 				<dl className="auth-facts">
 					<div>

@@ -29,15 +29,15 @@
   },
   "dependencies": {
     "lucide-react": "1.42.0",
-    "mongodb": "^6.21.0",
-    "next": "^15.5.25",
-    "react": "^19.2.8",
-    "react-dom": "^19.2.8",
-    "undici": "^7.29.1"
+    "mongodb": "^6.22.0",
+    "next": "^15.5.29",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "undici": "^7.30.2"
   },
   "devDependencies": {
-    "@types/node": "^22.20.1",
-    "@types/react": "^19.2.18",
+    "@types/node": "20.17.6",
+    "@types/react": "19.3.3",
     "@types/react-dom": "^19.2.7",
     "typescript": "^5.9.3"
   },

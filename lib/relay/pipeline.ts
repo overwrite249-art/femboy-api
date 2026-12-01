@@ -57,6 +57,7 @@ import {
 } from "../transform/index.ts"
 import type { Dialect, Endpoint } from "../transform/index.ts"
 import { createClientFramer } from "../transform/framing.ts"
+import { assertServiceOpen } from "../site/settings.ts"
 import { redactProviderValue, sanitizeProviderError } from "../http/redact.ts"
 
 /**
@@ -157,6 +158,7 @@ export async function relay(input: RelayInput): Promise<Response> {
 	const call = input.upstream ?? upstreamFetch
 
 	assertModelAllowed(identity, model)
+	await assertServiceOpen(identity.role)
 
 	const directives = effectiveDirectives(auth)
 	const group = groupFor(identity, directives)

@@ -41,6 +41,7 @@ import { billedModelFor, computeQuota } from "../usage/billing.ts"
 import { EMPTY_USAGE } from "../usage/measure.ts"
 import { resolvePricing } from "../pricing/index.ts"
 import { nowMs } from "../util/time.ts"
+import { assertServiceOpen } from "../site/settings.ts"
 import {
 	createTask,
 	extractUpstreamTaskId,
@@ -113,6 +114,7 @@ export async function handleTaskSubmit(
 		// scoped to chat models without gaining image generation.
 		const model = options.platform
 		assertModelAllowed(identity, model)
+		await assertServiceOpen(identity.role)
 
 		const directives = effectiveDirectives(auth)
 		const group =

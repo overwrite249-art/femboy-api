@@ -31,6 +31,7 @@ import { enforceAttemptLimit } from "../ratelimit/index.ts"
 import { randomHex, sha256Hex, timingSafeEqualHex } from "../util/crypto.ts"
 import { asRecord, readLimitedText, safeJsonParse } from "../util/json.ts"
 import { recordAudit } from "./audit.ts"
+import { getSiteSettings, registrationOpen } from "../site/settings.ts"
 import {
 	OAUTH_PROVIDERS,
 	identityKey,
@@ -106,7 +107,27 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
 // Password login
 // ---------------------------------------------------------------------------
 
+/**
+ * Login CSRF: a cross-site page must not be able to sign a victim's browser
+ * into an attacker's account. Browsers always send Origin on cross-site POSTs,
+ * so a present-but-foreign Origin is refused. Non-browser clients send none.
+ */
+function assertTrustedOrigin(req: Request): void {
+	const origin = req.headers.get("origin")
+	if (!origin) return
+	let parsed: URL
+	try {
+		parsed = new URL(origin)
+	} catch {
+		throw forbidden("request origin is not allowed")
+	}
+	if (parsed.origin !== origin || !config.trustedOrigins.includes(parsed.origin)) {
+		throw forbidden("request origin is not allowed")
+	}
+}
+
 async function login(req: Request): Promise<Response> {
+	assertTrustedOrigin(req)
 	const body = await readBody(req)
 	const username = String(body.username ?? "").trim()
 	const password = String(body.password ?? "")
@@ -182,24 +203,53 @@ async function login(req: Request): Promise<Response> {
 	)
 }
 
+/** Names nobody may claim by signing up, so they cannot squat an operator account. */
+function reservedUsername(username: string): boolean {
+	const lower = username.toLowerCase()
+	return lower === config.rootUsername.toLowerCase() ||
+		["root", "admin", "administrator", "system", "support", "owner", "superuser"].includes(lower)
+}
+
 async function register(req: Request): Promise<Response> {
-	if (!config.registrationEnabled) {
+	assertTrustedOrigin(req)
+	if (!(await registrationOpen())) {
 		throw forbidden("self-registration is disabled on this deployment")
 	}
 	const body = await readBody(req)
 	const ipHash = await hashIp(getClientIp(req.headers))
 	await enforceAttemptLimit(`register:att:${ipHash}`, 5, ATTEMPT_WINDOW_SEC,
 		"too many registration attempts, try again later")
+	const username = typeof body.username === "string" ? body.username.trim() : ""
+	if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{2,31}$/.test(username)) {
+		throw invalidRequest("usernames are 3-32 letters, digits, '.', '-' or '_'", "username")
+	}
+	// Squatting "root" on a fresh database would block the ROOT_PASSWORD login.
+	if (reservedUsername(username)) throw invalidRequest("that username is reserved", "username")
+	const email = typeof body.email === "string" ? body.email.trim() : ""
+	if (email && !/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(email)) {
+		throw invalidRequest("enter a valid email address or leave it empty", "email")
+	}
+	if (email && await (await users()).findOne({ email })) {
+		throw invalidRequest("that email address is already in use", "email")
+	}
 	const password = assertPasswordAcceptable(body.password)
 	const credentials = await hashPassword(password)
+	const site = await getSiteSettings()
 	// Public input is an allowlist, never a control-plane object with one field
-	// overridden. Quota, groups, status and future authority fields stay private.
+	// overridden. Quota, groups, status and future authority fields come only
+	// from the operator's site settings.
 	const user = await createUser({
-		username: body.username,
-		displayName: body.displayName,
-		email: body.email,
+		username,
+		displayName: typeof body.displayName === "string" ? body.displayName : username,
+		email,
 		role: "user",
+		quota: site.access.newUserQuota,
+		group: site.access.newUserGroup,
 	}, credentials)
+	await recordAudit({
+		actorId: user._id, actorRole: "user", action: "auth.register",
+		targetType: "user", targetId: user._id, ipHash,
+	})
 
 	const session = await createSession(user)
 	return withCookies(
@@ -439,21 +489,24 @@ async function oauthCallback(req: Request, providerId: string): Promise<Response
 	// Linked by immutable provider id, never by login or email.
 	let user = await findLinkedUser(provider.id, profile.id)
 	if (!user) {
-		if (!config.registrationEnabled) {
+		if (!(await registrationOpen())) {
 			throw forbidden(`this ${oauthLabel(provider)} account is not linked to a user`)
 		}
-		let username = (profile.login || profile.name || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 48) ||
-			`${provider.id}-${randomHex(4)}`
-		if (username === config.rootUsername || await findUserByUsername(username)) username = `${username}-${randomHex(3)}`
+		let username = (profile.login || profile.name || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32)
+		if (username.length < 3) username = `${provider.id}-${randomHex(4)}`
+		if (reservedUsername(username) || await findUserByUsername(username)) username = `${username}-${randomHex(3)}`
 		let email = profile.email || (provider.email ? await provider.email(token).catch(() => "") : "")
 		// Emails are unique; another account owning this address is not a
 		// reason to refuse sign-up, and never a reason to link.
 		if (email && await collection.findOne({ email })) email = ""
+		const site = await getSiteSettings()
 		const created = await createUser({
 			username,
 			displayName: profile.name || username,
 			email,
 			role: "user",
+			quota: site.access.newUserQuota,
+			group: site.access.newUserGroup,
 		}, provider.id === "github" ? { githubId: profile.id } : {})
 		await collection.updateOne({ _id: created._id }, { $addToSet: { identities: key } })
 		user = created
@@ -506,7 +559,7 @@ async function listProviders(req: Request): Promise<Response> {
 				: {}),
 		})),
 		passwordLogin: true,
-		registration: config.registrationEnabled,
+		registration: await registrationOpen(),
 	}, {})
 }
 

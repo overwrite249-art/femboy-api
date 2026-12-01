@@ -38,6 +38,7 @@ import type {
 } from "../db/types.ts"
 import { invalidateAbilities, rebuildAbilities } from "../routing/abilities.ts"
 import { resetChannelHealth } from "../routing/health.ts"
+import { assertStorableValue } from "./catalog.ts"
 import { invalidRequest, notFound } from "../http/errors.ts"
 import { randomAlphanumeric, randomHex, sealSecret } from "../util/crypto.ts"
 import type { PasswordRecord } from "./password.ts"
@@ -50,7 +51,7 @@ export type ListOptions = { limit?: number; skip?: number }
 
 function page(options: ListOptions): { limit: number; skip: number } {
 	const limit = Math.min(Math.max(Math.floor(options.limit ?? 50), 1), 200)
-	const skip = Math.max(Math.floor(options.skip ?? 0), 0)
+	const skip = Math.min(Math.max(Math.floor(options.skip ?? 0), 0), 1_000_000)
 	return { limit, skip }
 }
 
@@ -562,6 +563,7 @@ function channelConfig(value: unknown): Record<string, unknown> {
 	if (!isPlainObject(value))
 		throw invalidRequest("config must be an object", "config")
 	const config = sanitizeParsed(value)
+	assertStorableValue(config, "config")
 	if (config.submitPaths !== undefined) {
 		const paths = stringList(config.submitPaths, "submitPaths")
 		if (

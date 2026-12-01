@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent } from "react";
 import Link from "next/link";
 import { Menu, RotateCcw } from "lucide-react";
-import { CopyButton, Dialog, HangerMark } from "./interface.tsx";
+import { splitSiteName, useSiteName, CopyButton, Dialog, HangerMark } from "./interface.tsx";
 import { landingExamples } from "../../lib/landing/examples.ts";
 import styles from "../landing.module.css";
 import { CatRoute } from "./cats.tsx";
@@ -18,13 +18,15 @@ const navigation = [
 ] as const;
 
 export function LandingWordmark() {
+  const [main, suffix] = splitSiteName(useSiteName());
   return (
     <span className={styles.wordmark}>
       <span className={styles.wordmarkMark} aria-hidden="true">
         <HangerMark size={22} />
       </span>
       <span>
-        femboy<span className={styles.wordmarkSuffix}> api</span>
+        {main}
+        {suffix ? <span className={styles.wordmarkSuffix}>{suffix}</span> : null}
       </span>
     </span>
   );

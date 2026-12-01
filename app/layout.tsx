@@ -5,7 +5,9 @@ import "./globals.css"
 import "./cozy.css"
 import "./cats.css"
 import "./preferences.css"
-import { PREFERENCES_BOOT_SCRIPT } from "../lib/console/preferences.ts"
+import { preferencesBootScript } from "../lib/console/preferences.ts"
+import { publicSiteSettings } from "../lib/site/settings.ts"
+import { AnnouncementBar } from "./components/announcement.tsx"
 import { InterfaceProvider } from "./components/interface.tsx"
 
 /**
@@ -44,17 +46,24 @@ const mono = localFont({
 	fallback: ["Consolas", "monospace"],
 })
 
-export const metadata = {
-	title: "femboy api",
-	description:
-		"A self-hosted AI gateway that speaks OpenAI, Anthropic and Gemini over one key.",
+// Site settings (name, announcement, defaults) are read per request.
+export const dynamic = "force-dynamic"
+
+export async function generateMetadata() {
+	const site = await publicSiteSettings()
+	return {
+		title: { default: site.branding.siteName, template: `%s · ${site.branding.siteName}` },
+		description: site.branding.tagline ||
+			"A self-hosted AI gateway that speaks OpenAI, Anthropic and Gemini over one key.",
+	}
 }
 
 export const viewport = {
 	themeColor: "#ff5a78",
 }
 
-export default function RootLayout(props: { children: ReactNode }) {
+export default async function RootLayout(props: { children: ReactNode }) {
+	const site = await publicSiteSettings()
 	return (
 		<html
 			lang="en"
@@ -65,14 +74,15 @@ export default function RootLayout(props: { children: ReactNode }) {
 			<head>
 				<script
 					dangerouslySetInnerHTML={{
-						__html:
-							`try{var t=localStorage.getItem('femboy-ui-theme');document.documentElement.dataset.theme=t==='light'||t==='dark'?t:'system'}catch(e){}` +
-							PREFERENCES_BOOT_SCRIPT,
+						__html: preferencesBootScript(site.defaults),
 					}}
 				/>
 			</head>
 			<body>
-				<InterfaceProvider>{props.children}</InterfaceProvider>
+				<InterfaceProvider siteName={site.branding.siteName}>
+					{site.announcement ? <AnnouncementBar {...site.announcement} /> : null}
+					{props.children}
+				</InterfaceProvider>
 			</body>
 		</html>
 	)

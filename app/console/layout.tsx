@@ -17,6 +17,7 @@ import {
 	Menu,
 	PanelLeftClose,
 	PanelLeftOpen,
+	Palette,
 	Play,
 	Search,
 	Settings2,
@@ -126,7 +127,16 @@ const NAV: NavEntry[] = [
 		label: "Settings",
 		group: "System",
 		icon: Settings2,
-		description: "Preferences and stored configuration",
+		description: "Appearance, sign-in methods and stored configuration",
+		// Every signed-in person may personalise the console and link logins.
+		member: true,
+	},
+	{
+		href: "/console/site",
+		label: "Site settings",
+		group: "System",
+		icon: Palette,
+		description: "Branding, announcement, sign-up, maintenance and defaults",
 	},
 	{
 		href: "/console/docs",

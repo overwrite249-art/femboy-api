@@ -57,6 +57,7 @@ import {
 	userView,
 } from "./store.ts"
 import { getToken } from "./store.ts"
+import { getSiteSettings, normalizeSiteSettings, updateSiteSettings } from "../site/settings.ts"
 
 function ok(body: unknown, context: AdminContext, status = 200): Response {
 	return jsonResponse(body as Record<string, unknown>, {
@@ -342,6 +343,26 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 						},
 						context,
 					)
+				}
+				break
+			}
+
+			// ---------------------------------------------------------------
+			case "site": {
+				if (method === "GET") return ok({ site: await getSiteSettings() }, context)
+				if (method === "PUT" || method === "PATCH" || method === "POST") {
+					// Who may sign up, their starting balance and maintenance mode
+					// change who can use the gateway; only root changes those.
+					const before = await getSiteSettings()
+					const next = normalizeSiteSettings(body, before, true)
+					if (context.role !== "root" &&
+						(JSON.stringify(next.access) !== JSON.stringify(before.access) ||
+							JSON.stringify(next.maintenance) !== JSON.stringify(before.maintenance))) {
+						throw forbidden("only root can change access and maintenance settings")
+					}
+					const saved = await updateSiteSettings(body)
+					await audit(context, "site.update", "setting", "site", { sections: Object.keys(body).slice(0, 10) })
+					return ok({ site: saved }, context)
 				}
 				break
 			}

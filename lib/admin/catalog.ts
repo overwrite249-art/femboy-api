@@ -316,11 +316,43 @@ export async function getSetting<T>(key: string, fallback: T): Promise<T> {
 	return (row.value as T) ?? fallback
 }
 
+/** Keys the generic settings editor may not touch; they have validated editors. */
+const RESERVED_SETTING_KEYS = new Set(["site"])
+
+/**
+ * Rejects values Mongo would interpret rather than store: operator-looking
+ * keys ("$where", "$set") and dotted paths. Also bounds the size.
+ */
+export function assertStorableValue(value: unknown, field = "value", depth = 0): void {
+	if (depth > 12) throw invalidRequest(`${field} is nested too deeply`, field)
+	if (Array.isArray(value)) {
+		if (value.length > 500) throw invalidRequest(`${field} has too many items`, field)
+		for (const item of value) assertStorableValue(item, field, depth + 1)
+		return
+	}
+	if (value && typeof value === "object") {
+		const entries = Object.entries(value as Record<string, unknown>)
+		if (entries.length > 200) throw invalidRequest(`${field} has too many keys`, field)
+		for (const [key, child] of entries) {
+			if (key.startsWith("$") || key.includes(".") || key.includes("\u0000") || key.length > 120) {
+				throw invalidRequest(`${field} contains a key that is not allowed: ${key.slice(0, 40)}`, field)
+			}
+			assertStorableValue(child, field, depth + 1)
+		}
+		return
+	}
+	if (typeof value === "string" && value.length > 20_000) throw invalidRequest(`${field} is too long`, field)
+}
+
 export async function setSetting(key: string, value: unknown): Promise<void> {
+	const id = name(key, "key", 120)
+	if (!/^[A-Za-z0-9_.:-]+$/.test(id)) throw invalidRequest("setting keys may only use letters, digits and . _ : -", "key")
+	if (RESERVED_SETTING_KEYS.has(id)) throw invalidRequest(`"${id}" is managed from Site settings`, "key")
+	assertStorableValue(value)
 	await (
 		await settings()
 	).updateOne(
-		{ _id: name(key, "key", 120) },
+		{ _id: id },
 		{ $set: { value, updatedAt: new Date() } },
 		true,
 	)
@@ -330,7 +362,9 @@ export async function listSettings(): Promise<
 	Array<{ key: string; value: unknown }>
 > {
 	const rows = await (await settings()).find({}, { limit: 200 })
-	return rows.map((row) => ({ key: row._id, value: row.value }))
+	return rows
+		.filter((row) => !RESERVED_SETTING_KEYS.has(row._id))
+		.map((row) => ({ key: row._id, value: row.value }))
 }
 
 // ---------------------------------------------------------------------------
@@ -360,6 +394,7 @@ export async function usageSummary(
 	// ("YYYY-MM-DDTHH"), so the old startsWith() never matched and every
 	// summary read zero. Query the month's hour range directly instead of
 	// scanning an unsorted, capped page of every rollup ever written.
+	if (!/^\d{4}(0[1-9]|1[0-2])$/.test(bucketPrefix)) throw invalidRequest("bucket must be a month like 202612", "bucket")
 	const { from, to } = rollupRange(bucketPrefix)
 	const rows = await (await usageRollups()).find(
 		{ bucket: { $gte: from, $lt: to } },
@@ -427,8 +462,13 @@ export async function listUsage(
 		if (value) filter[field] = value
 	}
 	const limit = Math.min(Math.max(Math.floor(query.limit ?? 50), 1), 200)
-	const skip = Math.max(Math.floor(query.skip ?? 0), 0)
-	const collection = await usageLogs(query.bucket || monthBucket())
+	const skip = Math.min(Math.max(Math.floor(query.skip ?? 0), 0), 1_000_000)
+	// The bucket becomes part of a collection name, and opening a collection
+	// creates it with indexes. Unvalidated, any admin request could mint
+	// arbitrary collections. Only real "YYYYMM" months are accepted.
+	const bucket = query.bucket || monthBucket()
+	if (!/^\d{4}(0[1-9]|1[0-2])$/.test(bucket)) throw invalidRequest("bucket must be a month like 202612", "bucket")
+	const collection = await usageLogs(bucket)
 	return await collection.find(filter, { sort: { createdAt: -1 }, limit, skip })
 }
 
@@ -436,7 +476,7 @@ export async function listAudit(
 	options: { limit?: number; skip?: number } = {},
 ): Promise<AuditLogDoc[]> {
 	const limit = Math.min(Math.max(Math.floor(options.limit ?? 50), 1), 200)
-	const skip = Math.max(Math.floor(options.skip ?? 0), 0)
+	const skip = Math.min(Math.max(Math.floor(options.skip ?? 0), 0), 1_000_000)
 	return await (
 		await auditLogs()
 	).find({}, { sort: { createdAt: -1 }, limit, skip })

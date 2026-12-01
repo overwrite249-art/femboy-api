@@ -84,3 +84,24 @@ Deployment review and ongoing monitoring remain necessary.
 
 If an actual credential may have leaked, revoke/rotate it at the issuer first.
 Do not paste credentials into an issue. Follow [the runbook](RUNBOOK.md).
+
+## Injection and web hardening (December 2026 review)
+
+- **No SQL, and no NoSQL operator injection.** The gateway uses MongoDB, never
+  SQL. Every request value that reaches a query is coerced to a string or
+  validated first, so a body like `{"username": {"$ne": ""}}` is just a
+  username that does not exist. Values written to stored settings and channel
+  config are rejected if they contain `$`-prefixed or dotted keys.
+- **No arbitrary collections.** Usage month buckets must match `YYYYMM`.
+- **Site settings** (Console -> Site settings) are schema-validated on write
+  and on read: plain text only, capped lengths, links limited to https:// or a
+  same-site path (no javascript:, data: or //host), enums for every choice.
+  Sign-up, starting balance and maintenance mode are root-only.
+- **Sign-up** refuses reserved names (root, admin, ...) so a fresh deployment's
+  root name cannot be squatted, validates usernames and emails, and takes
+  quota/group only from the operator's settings, never the request.
+- **Login CSRF**: sign-in and sign-up refuse a foreign `Origin`.
+- **Content-Security-Policy** on every page: same-origin scripts, styles,
+  fetches and form posts; no plugins; no framing.
+- **Dependencies**: `npm audit` reports 0 vulnerabilities (Next.js 15.5.29,
+  undici 7.30.2).

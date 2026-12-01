@@ -227,8 +227,11 @@ function SignInMethods({ role }: { role?: string }) {
 	)
 }
 export default function SettingsPage() {
-	const list = useApi<{ settings: Setting[] }>("/api/admin/settings")
 	const user = useSession()
+	const staff = user?.role === "admin" || user?.role === "root"
+	// Stored configuration is an administrator surface; members only get
+	// their own appearance and sign-in methods.
+	const list = useApi<{ settings: Setting[] }>(staff ? "/api/admin/settings" : null)
 	const confirm = useConfirm()
 	const notify = useToast()
 	const pending = useRef(false)
@@ -279,7 +282,7 @@ export default function SettingsPage() {
 				eyebrow="System"
 				title="Settings"
 				description="Personalize the console and review non-secret gateway configuration."
-				actions={<RefreshButton onClick={list.reload} loading={list.loading} />}
+				actions={staff ? <RefreshButton onClick={list.reload} loading={list.loading} /> : undefined}
 			/>
 			<ErrorNote message={error || list.error} />
 			<section className="section" style={{ position: "relative" }}>
@@ -313,6 +316,8 @@ export default function SettingsPage() {
 					</p>
 				</Panel>
 			</div>
+			{staff ? (
+				<>
 			<section className="section">
 				<Panel title="Stored configuration" note="Not environment variables">
 					{list.loading && !list.data ? (
@@ -442,6 +447,8 @@ export default function SettingsPage() {
 				never in this table. Changes here do not update Vercel environment
 				variables or rotate server secrets.
 			</Callout>
+				</>
+			) : null}
 		</>
 	)
 }

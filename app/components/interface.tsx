@@ -27,6 +27,17 @@ const ThemeContext = createContext<{
 	setTheme: (theme: Theme) => void
 }>({ theme: "system", setTheme: () => {} })
 const ToastContext = createContext<(message: string) => void>(() => {})
+const SiteNameContext = createContext("femboy api")
+
+/** The operator's site name (Site settings), for wordmarks. */
+export const useSiteName = () => useContext(SiteNameContext)
+
+/** Splits "femboy api" into a main word and a tinted last word. */
+export function splitSiteName(name: string): [string, string] {
+	const trimmed = name.trim() || "femboy api"
+	const space = trimmed.lastIndexOf(" ")
+	return space > 0 ? [trimmed.slice(0, space), trimmed.slice(space)] : [trimmed, ""]
+}
 type Confirmation = {
 	title: string
 	description: string
@@ -37,7 +48,7 @@ const ConfirmContext = createContext<
 	(options: Confirmation) => Promise<boolean>
 >(async () => false)
 
-export function InterfaceProvider({ children }: { children: ReactNode }) {
+export function InterfaceProvider({ children, siteName = "femboy api" }: { children: ReactNode; siteName?: string }) {
 	const [theme, updateTheme] = useState<Theme>("system")
 	const [toast, setToast] = useState("")
 	const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
@@ -46,7 +57,9 @@ export function InterfaceProvider({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		try {
 			const saved = localStorage.getItem("femboy-ui-theme")
-			if (saved === "light" || saved === "dark") updateTheme(saved)
+			// No choice yet: reflect the operator default the boot script applied.
+			const current = saved ?? document.documentElement.dataset.theme
+			if (current === "light" || current === "dark") updateTheme(current)
 		} catch {
 			/* UI preferences are optional. */
 		}
@@ -84,6 +97,7 @@ export function InterfaceProvider({ children }: { children: ReactNode }) {
 		setConfirmation(null)
 	}
 	return (
+		<SiteNameContext.Provider value={siteName}>
 		<ThemeContext.Provider value={{ theme, setTheme }}>
 			<ToastContext.Provider value={notify}>
 				<ConfirmContext.Provider value={confirm}>
@@ -141,6 +155,7 @@ export function InterfaceProvider({ children }: { children: ReactNode }) {
 				</ConfirmContext.Provider>
 			</ToastContext.Provider>
 		</ThemeContext.Provider>
+		</SiteNameContext.Provider>
 	)
 }
 export const useToast = () => useContext(ToastContext)
@@ -169,6 +184,7 @@ export function HangerMark({ size = 20 }: { size?: number }) {
 }
 
 export function Brand({ compact = false }: { compact?: boolean }) {
+	const [main, suffix] = splitSiteName(useSiteName())
 	return (
 		<span className="brand">
 			<span className="brand-mark" aria-hidden="true">
@@ -176,7 +192,8 @@ export function Brand({ compact = false }: { compact?: boolean }) {
 			</span>
 			{!compact ? (
 				<span className="brand-name">
-					femboy<span className="brand-api"> api</span>
+					{main}
+					{suffix ? <span className="brand-api">{suffix}</span> : null}
 				</span>
 			) : null}
 		</span>
