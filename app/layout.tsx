@@ -32,9 +32,11 @@ const display = localFont({
 	fallback: ["Georgia", "Times New Roman", "serif"],
 })
 const hand = localFont({
-	src: "../public/fonts/caveat-var-latin.woff2",
-	weight: "500 700",
+	src: "../public/fonts/caveat-600-latin.woff2",
+	weight: "600",
 	display: "swap",
+	// Accents, not reading text: let the page and the headline font go first.
+	preload: false,
 	variable: "--font-gateway-hand",
 	fallback: ["Segoe Print", "Bradley Hand", "cursive"],
 })
@@ -42,6 +44,7 @@ const mono = localFont({
 	src: "../public/fonts/ibm-plex-mono-400-latin.woff2",
 	weight: "400",
 	display: "swap",
+	preload: false,
 	variable: "--font-gateway-mono",
 	fallback: ["Consolas", "monospace"],
 })
