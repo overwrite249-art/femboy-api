@@ -1,30 +1,38 @@
 "use client"
 import Link from "next/link"
-import { Activity, ArrowUpRight, Play, ShieldCheck } from "lucide-react"
+import { ArrowUpRight, ChevronRight, CircleAlert, CircleCheck, Info, KeyRound, Play, Plus, TriangleAlert, UserPlus } from "lucide-react"
 import { CopyButton } from "../components/interface.tsx"
 import { CatRoute } from "../components/cats.tsx"
 import { useSession } from "./session-context.tsx"
+import { AccountHome } from "./account/home.tsx"
 import { Quickstart, useOrigin } from "./quickstart.tsx"
 import {
+	CountUp,
+	DayChart,
 	Empty,
 	ErrorNote,
 	Loading,
+	Money,
 	Panel,
 	Pill,
+	RankList,
 	RefreshButton,
 	StatCard,
+	WelcomeBanner,
+	formatDate,
 	formatNumber,
 	formatPercent,
 	formatUsd,
+	httpTone,
 	quotaToUsd,
 	useApi,
 	useGreeting,
-	WelcomeBanner,
 } from "./ui.tsx"
+import type { Day } from "./ui.tsx"
 
+type Attention = { id: string; tone: "bad" | "warn" | "info"; title: string; detail: string; href: string }
 type Overview = {
 	summary: {
-		bucketPrefix: string
 		requests: number
 		errors: number
 		quota: number
@@ -32,219 +40,133 @@ type Overview = {
 		promptTokens: number
 		completionTokens: number
 		topModels: { model: string; requests: number; quota: number }[]
+		topUsers: { id: string; name?: string; requests: number; quota: number }[]
+		daily: Day[]
 	}
 	siteName: string
 	quotaPerUnit: number
 	month: string
-	inventory: {
-		channels: number
-		enabledChannels: number
-		tokens: number
-		users: number
-	}
+	inventory: { channels: number; enabledChannels: number; tokens: number; users: number }
 	coordination: string
+	attention: Attention[]
+	failures: { requestId: string; model: string; user: string; httpStatus: number; errorCode?: string; createdAt: string }[]
 }
-export default function OverviewPage() {
+
+const TONE_ICON = { bad: CircleAlert, warn: TriangleAlert, info: Info }
+
+function AttentionList({ items }: { items: Attention[] }) {
+	if (!items.length)
+		return (
+			<div className="all-well">
+				<CircleCheck size={20} />
+				<strong>Nothing needs you.</strong> Channels are up and balances are in order.
+			</div>
+		)
+	return (
+		<ul className="attention">
+			{items.map((item) => {
+				const Icon = TONE_ICON[item.tone]
+				return (
+					<li key={item.id} data-tone={item.tone}>
+						<Link href={item.href}>
+							<Icon size={20} aria-hidden="true" />
+							<span>
+								<strong>{item.title}</strong>
+								<small>{item.detail}</small>
+							</span>
+							<ChevronRight size={18} aria-hidden="true" />
+						</Link>
+					</li>
+				)
+			})}
+		</ul>
+	)
+}
+
+function OperatorHome() {
 	const user = useSession()
-	const admin = user?.role === "root" || user?.role === "admin"
-	const overview = useApi<Overview>(admin ? "/api/admin/overview" : null)
+	const overview = useApi<Overview>("/api/admin/overview")
 	const origin = useOrigin()
 	const greeting = useGreeting()
-	const name = user?.displayName || user?.username || ""
-	const title = name ? `${greeting}, ${name}` : greeting
 	const data = overview.data
-	if (!admin)
-		return (
-			<>
-				<WelcomeBanner
-					eyebrow="your access"
-					title={title}
-					description="Send requests with a gateway key issued to your account. The reference documents the supported endpoints."
-				/>
-				<div className="quick-actions">
-					<Link href="/console/playground" className="quick-action">
-						<strong>Playground</strong>
-						<span>Send a request to a configured model</span>
-						<ArrowUpRight size={16} />
-					</Link>
-					<Link href="/console/docs" className="quick-action">
-						<strong>API reference</strong>
-						<span>Endpoints, parameters and examples</span>
-						<ArrowUpRight size={16} />
-					</Link>
-				</div>
-				<Quickstart />
-			</>
-		)
+	const summary = data?.summary
+	const today = summary?.daily.at(-1)
+	const steps = data
+		? [
+				{ label: "Connect a provider", done: data.inventory.channels > 0, href: "/console/channels#create" },
+				{ label: "Issue a key", done: data.inventory.tokens > 0, href: "/console/tokens#create" },
+				{ label: "Send a first request", done: data.summary.requests > 0, href: "/console/playground" },
+			]
+		: []
 	return (
 		<>
 			<WelcomeBanner
-				eyebrow="overview"
-				title={title}
-				description="Recorded usage for the current UTC month, plus the configuration of this deployment."
+				eyebrow={greeting.toLowerCase()}
+				title={user?.displayName || user?.username || "Overview"}
+				description={
+					today
+						? `${formatNumber(today.requests)} requests and ${formatUsd(quotaToUsd(today.quota, data?.quotaPerUnit ?? 0))} so far today (UTC).`
+						: "Here is how the gateway is doing."
+				}
 				actions={
 					<>
-						<RefreshButton
-							onClick={overview.reload}
-							loading={overview.loading}
-						/>
-						<Link href="/console/playground" className="btn btn-primary">
-							<Play size={16} />
-							Open playground
+						<Link className="btn btn-primary" href="/console/tokens#create">
+							<KeyRound size={16} />
+							New key
+						</Link>
+						<Link className="btn" href="/console/users#create">
+							<UserPlus size={16} />
+							Add user
+						</Link>
+						<Link className="btn" href="/console/channels#create">
+							<Plus size={16} />
+							Add channel
 						</Link>
 					</>
 				}
 			/>
 			<ErrorNote message={overview.error} />
-			{overview.loading && !data ? (
-				<Loading rows={4} />
-			) : data ? (
+			{!data || !summary ? (
+				overview.loading ? <Loading rows={6} /> : null
+			) : (
 				<>
-					<div className="section">
-						<div className="section-head">
-							<span className="section-kicker">
-								<Activity size={16} />
-								Gateway activity
-							</span>
-							<span className="section-note">
-								{data.month.slice(0, 4)} / {data.month.slice(4)} · UTC month
-							</span>
-							<Pill tone="info">Recorded usage</Pill>
-						</div>
-						<div className="cards" style={{ position: "relative" }}>
-							<CatRoute route="cards" className="cat-on-cards" color="ginger" />
-							<StatCard
-								label="Total requests"
-								value={formatNumber(data.summary.requests)}
-								sub="Requests this month"
-							/>
-							<StatCard
-								label="Total spend"
-								value={formatUsd(data.summary.usd)}
-								sub={`${formatNumber(data.summary.quota)} quota units`}
-							/>
-							<StatCard
-								label="Tokens processed"
-								value={formatNumber(
-									data.summary.promptTokens + data.summary.completionTokens,
-								)}
-								sub={`${formatNumber(data.summary.promptTokens)} input · ${formatNumber(data.summary.completionTokens)} output`}
-							/>
-							<StatCard
-								label="Error rate"
-								value={formatPercent(
-									data.summary.errors,
-									data.summary.requests,
-								)}
-								sub={
-									data.summary.requests
-										? `${formatNumber(data.summary.errors)} failed requests`
-										: "No traffic recorded yet"
-								}
-							/>
-						</div>
-					</div>
-					<div className="section">
-						<div className="section-head">
-							<h2 className="section-title">Configuration</h2>
-							<Link
-								className="subtle-link"
-								href={
-									user?.role === "root" ? "/console/setup" : "/console/docs"
-								}
-							>
-								Deployment guidance <ArrowUpRight size={15} />
-							</Link>
-						</div>
-						<dl className="state-list">
-							{[
-								{
-									label: "Provider channels",
-									ready: data.inventory.channels > 0,
-									detail: data.inventory.channels
-										? `${data.inventory.enabledChannels} enabled of ${data.inventory.channels}`
-										: "None configured",
-									href: "/console/channels",
-								},
-								{
-									label: "Gateway keys",
-									ready: data.inventory.tokens > 0,
-									detail: data.inventory.tokens
-										? `${formatNumber(data.inventory.tokens)} issued`
-										: "None issued",
-									href: "/console/tokens",
-								},
-								{
-									label: "People & balances",
-									ready: data.inventory.users > 0,
-									detail: `${formatNumber(data.inventory.users)} users`,
-									href: "/console/users",
-								},
-								{
-									label: "Recorded requests",
-									ready: data.summary.requests > 0,
-									detail: data.summary.requests
-										? `${formatNumber(data.summary.requests)} this month`
-										: "A funded user balance is required",
-									href: "/console/playground",
-								},
-							].map((row) => (
-								<div key={row.label}>
-									<dt>
-										<Link className="link" href={row.href}>
-											{row.label}
-										</Link>
-									</dt>
-									<dd>
-										<span className="state-flag">
-											{row.ready ? "ready" : "pending"}
-										</span>
-										{row.detail}
-									</dd>
-								</div>
+					{steps.some((step) => !step.done) ? (
+						<ol className="first-steps section">
+							{steps.map((step, index) => (
+								<li key={step.label} data-done={step.done || undefined}>
+									<Link href={step.href}>
+										<span>{step.done ? <CircleCheck size={20} /> : index + 1}</span>
+										{step.label}
+									</Link>
+								</li>
 							))}
-						</dl>
-					</div>
-					<div className="overview-grid section">
-						<Panel
-							title="Model activity"
-							note="Top 10 by spend"
-							actions={
-								<Link className="subtle-link" href="/console/usage">
-									View usage <ArrowUpRight size={15} />
-								</Link>
-							}
-						>
-							{data.summary.topModels.length ? (
-								<table>
-									<thead>
-										<tr>
-											<th>Model</th>
-											<th className="num">Requests</th>
-											<th className="num">Spend</th>
-										</tr>
-									</thead>
-									<tbody>
-										{data.summary.topModels.map((model) => (
-											<tr key={model.model}>
-												<td className="mono">{model.model}</td>
-												<td className="num">{formatNumber(model.requests)}</td>
-												<td className="num">
-													{formatUsd(
-														quotaToUsd(model.quota, data.quotaPerUnit),
-													)}
-												</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
+						</ol>
+					) : null}
+					<section className="section" aria-label="Needs attention">
+						<AttentionList items={data.attention} />
+					</section>
+					<section className="section" aria-label="This month">
+						<div className="section-head">
+							<h2 className="section-title">This month</h2>
+							<span className="section-note">{new Date(data.month.slice(0, 4) + "-" + data.month.slice(4) + "-01T00:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}, UTC</span>
+							<RefreshButton onClick={overview.reload} loading={overview.loading} />
+						</div>
+						<div className="cards cards-with-cat">
+							<StatCard label="Requests" value={<CountUp value={summary.requests} format={formatNumber} />} sub={`${formatNumber(today?.requests ?? 0)} today`} />
+							<StatCard label="Spend" value={<CountUp value={summary.usd * 100} format={(cents) => formatUsd(cents / 100)} />} sub={`${formatNumber(summary.quota)} quota units`} />
+							<StatCard label="Tokens" value={<CountUp value={summary.promptTokens + summary.completionTokens} format={formatNumber} />} sub={`${formatNumber(summary.promptTokens)} in · ${formatNumber(summary.completionTokens)} out`} />
+							<StatCard label="Failed" value={formatPercent(summary.errors, summary.requests)} sub={summary.requests ? `${formatNumber(summary.errors)} requests` : "No traffic yet"} />
+							<CatRoute along=".card" className="cat-on-cards" color="ginger" start={1} height={34} />
+						</div>
+					</section>
+					<section className="section">
+						<Panel title="Day by day">
+							{summary.requests ? (
+								<DayChart days={summary.daily} per={data.quotaPerUnit} />
 							) : (
-								<Empty>
-									<h3>No usage recorded yet</h3>
-									<p>
-										Usage appears after requests are recorded and rolled up.
-										Sample traffic is never inserted.
-									</p>
+								<Empty spot="chart" cat="ginger">
+									<h3>No traffic this month</h3>
+									<p>The chart fills in as soon as a request goes through.</p>
 									<Link className="btn btn-small" href="/console/playground">
 										<Play size={15} />
 										Open playground
@@ -252,53 +174,101 @@ export default function OverviewPage() {
 								</Empty>
 							)}
 						</Panel>
-						<Panel title="Connection details">
+					</section>
+					<div className="split section">
+						<Panel title="Models" actions={<Link className="subtle-link" href="/console/usage">All usage <ArrowUpRight size={15} /></Link>}>
+							<RankList
+								empty="No model has been used this month."
+								items={summary.topModels.slice(0, 6).map((row) => ({
+									id: row.model,
+									label: <code>{row.model}</code>,
+									value: row.quota,
+									text: <Money quota={row.quota} per={data.quotaPerUnit} />,
+									sub: `${formatNumber(row.requests)} requests`,
+								}))}
+							/>
+						</Panel>
+						<Panel title="People" actions={<Link className="subtle-link" href="/console/users?sort=used">All users <ArrowUpRight size={15} /></Link>}>
+							<RankList
+								empty="Nobody has spent anything this month."
+								items={summary.topUsers.slice(0, 6).map((row) => ({
+									id: row.id,
+									label: <Link className="link" href={"/console/users?open=" + row.id}>{row.name ?? "deleted user"}</Link>,
+									value: row.quota,
+									text: <Money quota={row.quota} per={data.quotaPerUnit} />,
+									sub: `${formatNumber(row.requests)} requests`,
+								}))}
+							/>
+						</Panel>
+					</div>
+					<div className="split section">
+						<Panel title="Latest failures" actions={<Link className="subtle-link" href="/console/usage?status=error">All failures <ArrowUpRight size={15} /></Link>}>
+							{data.failures.length ? (
+								<ul className="fail-list">
+									{data.failures.map((row) => (
+										<li key={row.requestId}>
+											<Pill tone={httpTone(row.httpStatus)}>{row.httpStatus || "—"}</Pill>
+											<span>
+												<code>{row.model}</code>
+												<small>{row.user} · {row.errorCode?.replaceAll("_", " ") ?? "failed"}</small>
+											</span>
+											<time>{formatDate(row.createdAt)}</time>
+										</li>
+									))}
+								</ul>
+							) : (
+								<p className="hint">No failed requests this month.</p>
+							)}
+						</Panel>
+						<Panel title="Connect an app">
 							<div className="endpoint-box">
 								<label>OpenAI-compatible base URL</label>
 								<div>
 									<code>{origin}/v1</code>
-									<CopyButton
-										value={origin + "/v1"}
-										label="Copy base URL"
-										iconOnly
-									/>
+									<CopyButton value={origin + "/v1"} label="Copy base URL" iconOnly />
 								</div>
 							</div>
 							<dl className="detail-list">
-								<div>
-									<dt>Workspace</dt>
-									<dd>{data.siteName}</dd>
-								</div>
-								<div>
-									<dt>Coordination</dt>
-									<dd>
-										{data.coordination === "mongo"
-											? "MongoDB"
-											: data.coordination}
-									</dd>
-								</div>
-								<div>
-									<dt>Quota units / USD</dt>
-									<dd>{formatNumber(data.quotaPerUnit)}</dd>
-								</div>
+								{[
+									["Channels on", `${data.inventory.enabledChannels} of ${data.inventory.channels}`],
+									["Keys issued", formatNumber(data.inventory.tokens)],
+									["People", formatNumber(data.inventory.users)],
+									["One dollar is", formatNumber(data.quotaPerUnit) + " units"],
+								].map(([label, value]) => (
+									<div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+								))}
 							</dl>
-							<p className="privacy-note">
-								<ShieldCheck size={16} />
-								Prompt and completion content is not stored in usage logs.
-							</p>
+							<Link className="subtle-link" href="/console/docs">Code examples <ArrowUpRight size={15} /></Link>
 						</Panel>
 					</div>
-					<div className="section">
-						<div className="section-head">
-							<h2 className="section-title">Request example</h2>
-							<Link className="subtle-link" href="/console/docs">
-								API reference <ArrowUpRight size={15} />
-							</Link>
-						</div>
-						<Quickstart />
-					</div>
 				</>
-			) : null}
+			)}
+		</>
+	)
+}
+
+export default function OverviewPage() {
+	const user = useSession()
+	const greeting = useGreeting()
+	if (user?.role === "root" || user?.role === "admin") return <OperatorHome />
+	return (
+		<>
+			<WelcomeBanner
+				eyebrow={greeting.toLowerCase()}
+				title={user?.displayName || user?.username || "Welcome"}
+				description="Your balance, your keys and what they have been used for."
+				actions={
+					<Link href="/console/playground" className="btn btn-primary">
+						<Play size={16} />
+						Open playground
+					</Link>
+				}
+			/>
+			<AccountHome />
+			<section className="section">
+				<div className="section-head"><h2 className="section-title">First request</h2></div>
+				<Quickstart />
+			</section>
 		</>
 	)
 }
