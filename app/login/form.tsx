@@ -133,6 +133,7 @@ export default function LoginForm({
 							usage for this deployment.
 						</p>
 					</div>
+					{params.get("changed") && !error ? <p className="auth-ok" role="status">Password saved. Sign in with the new one.</p> : null}
 					{error || oauthError ? (
 						<div className="auth-error" role="alert">
 							{error || "That sign-in did not complete. Try again or use your password."}

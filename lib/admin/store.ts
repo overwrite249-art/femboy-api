@@ -110,11 +110,67 @@ function asStatus(value: unknown, fallback: EntityStatus): EntityStatus {
 // Users
 // ---------------------------------------------------------------------------
 
-export async function listUsers(options: ListOptions = {}): Promise<UserDoc[]> {
+/** Case-insensitive "contains" on user input, never as a pattern. */
+export function containsPattern(value: string): RegExp {
+	return new RegExp(value.slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+}
+
+export type UserQuery = ListOptions & {
+	q?: string
+	role?: string
+	status?: string
+	group?: string
+	sort?: string
+}
+
+const USER_SORTS: Record<string, Record<string, 1 | -1>> = {
+	newest: { createdAt: -1 },
+	balance: { quota: -1 },
+	lowest: { quota: 1 },
+	used: { usedQuota: -1 },
+	name: { username: 1 },
+	seen: { lastLoginAt: -1 },
+}
+
+/** Deleted accounts stay out of every list unless they are asked for. */
+function userFilter(query: UserQuery): Record<string, unknown> {
+	const filter: Record<string, unknown> = {}
+	if (query.role && ROLES.includes(query.role as UserRole)) filter.role = query.role
+	if (query.group) filter.group = query.group.slice(0, 64)
+	filter.status =
+		query.status && STATUSES.includes(query.status as EntityStatus)
+			? query.status
+			: { $ne: "deleted" }
+	const q = query.q?.trim()
+	if (q) {
+		const match = { $regex: containsPattern(q) }
+		filter.$or = [{ username: match }, { displayName: match }, { email: match }, { _id: q }]
+	}
+	return filter
+}
+
+export async function listUsers(options: UserQuery = {}): Promise<UserDoc[]> {
 	const { limit, skip } = page(options)
 	return await (
 		await users()
-	).find({}, { sort: { createdAt: -1 }, limit, skip })
+	).find(userFilter(options), {
+		sort: USER_SORTS[options.sort ?? ""] ?? USER_SORTS.newest,
+		limit,
+		skip,
+	})
+}
+
+export async function countUsers(options: UserQuery = {}): Promise<number> {
+	return await (await users()).countDocuments(userFilter(options))
+}
+
+/** Enabled and total key counts for a page of users, in one query. */
+export async function keyCounts(userIds: string[]): Promise<Record<string, number>> {
+	const counts: Record<string, number> = {}
+	if (userIds.length === 0) return counts
+	const rows = await (await tokens()).find({ userId: { $in: userIds } }, { limit: 5_000 })
+	for (const row of rows) counts[row.userId] = (counts[row.userId] ?? 0) + 1
+	return counts
 }
 
 export async function getUser(id: string): Promise<UserDoc> {
@@ -150,6 +206,28 @@ export function userView(user: UserDoc) {
 	}
 }
 
+/** Accepts an empty address (no email) or something shaped like one. */
+function asEmail(value: unknown): string {
+	const email = String(value ?? "").trim()
+	if (email && (email.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email))) {
+		throw invalidRequest("enter a valid email address or leave it empty", "email")
+	}
+	return email
+}
+
+async function assertEmailFree(email: string, ownerId?: string): Promise<void> {
+	if (!email) return
+	const owner = await (await users()).findOne({ email })
+	// Without this the unique index answered with a bare duplicate-key 500.
+	if (owner && owner._id !== ownerId) throw invalidRequest("that email address is already in use", "email")
+}
+
+function limitNumber(value: unknown, field: string): number {
+	const parsed = Math.floor(optionalNumber(value, field, 0))
+	if (parsed < 0) throw invalidRequest(`${field} must be zero or more`, field)
+	return parsed
+}
+
 export async function createUser(
 	input: Record<string, unknown>,
 	credentials: Partial<PasswordRecord> & { githubId?: string } = {},
@@ -157,6 +235,8 @@ export async function createUser(
 	const username = requireText(input.username, "username", 64)
 	const existing = await findUserByUsername(username)
 	if (existing) throw invalidRequest("that username is taken", "username")
+	const email = asEmail(input.email)
+	await assertEmailFree(email)
 
 	const now = new Date()
 	const doc: UserDoc = {
@@ -166,9 +246,7 @@ export async function createUser(
 			typeof input.displayName === "string" && input.displayName.trim()
 				? input.displayName.trim().slice(0, 200)
 				: username,
-		...(typeof input.email === "string" && input.email.trim()
-			? { email: input.email.trim().slice(0, 200) }
-			: {}),
+		...(email ? { email } : {}),
 		...credentials,
 		role: asRole(input.role, "user"),
 		status: asStatus(input.status, "enabled"),
@@ -205,8 +283,11 @@ export async function updateUser(
 	if (patch.displayName !== undefined) {
 		update.displayName = requireText(patch.displayName, "displayName")
 	}
-	if (patch.email !== undefined)
-		update.email = String(patch.email).trim().slice(0, 200)
+	if (patch.email !== undefined) {
+		const email = asEmail(patch.email)
+		await assertEmailFree(email, id)
+		update.email = email
+	}
 	if (patch.role !== undefined) update.role = asRole(patch.role, user.role)
 	if (patch.status !== undefined)
 		update.status = asStatus(patch.status, user.status)
@@ -215,9 +296,18 @@ export async function updateUser(
 	if (patch.quota !== undefined)
 		update.quota = quotaAmount(optionalNumber(patch.quota, "quota", user.quota))
 	if (patch.rpmLimit !== undefined)
-		update.rpmLimit = optionalNumber(patch.rpmLimit, "rpmLimit", 0)
+		update.rpmLimit = limitNumber(patch.rpmLimit, "rpmLimit")
 	if (patch.tpmLimit !== undefined)
-		update.tpmLimit = optionalNumber(patch.tpmLimit, "tpmLimit", 0)
+		update.tpmLimit = limitNumber(patch.tpmLimit, "tpmLimit")
+
+	// Losing the last root would lock everyone out of access settings for good.
+	const losesRoot =
+		user.role === "root" &&
+		((update.role !== undefined && update.role !== "root") ||
+			(update.status !== undefined && update.status !== "enabled"))
+	if (losesRoot && !(await (await users()).findOne({ role: "root", status: "enabled", _id: { $ne: id } }))) {
+		throw invalidRequest("this is the last active root account; promote another one first")
+	}
 
 	const unsetEmail = update.email === ""
 	if (unsetEmail) delete update.email
@@ -246,7 +336,12 @@ export async function updateUser(
 			"expectedQuota",
 		)
 
-	// A disabled user's tokens must stop working now, not when the cache expires.
+	await dropOwnedTokenCaches(id)
+	return await getUser(id)
+}
+
+/** A changed owner must take effect on their keys now, not when a cache expires. */
+async function dropOwnedTokenCaches(id: string): Promise<void> {
 	let after = ""
 	for (;;) {
 		const owned = await (
@@ -259,8 +354,27 @@ export async function updateUser(
 		if (owned.length < 200) break
 		after = owned[owned.length - 1]._id
 	}
+}
 
-	return await getUser(id)
+/**
+ * Adds to (or takes from) a balance atomically. Unlike "set to N" this cannot
+ * lose a charge that settles between reading the page and pressing the button.
+ */
+export async function adjustBalance(id: string, delta: unknown): Promise<UserDoc> {
+	const amount = typeof delta === "number" ? delta : Number.NaN
+	if (!Number.isSafeInteger(amount) || amount === 0) {
+		throw invalidRequest("delta must be a whole number of quota units, not zero", "delta")
+	}
+	const user = await getUser(id)
+	if (user.status === "deleted") throw invalidRequest("this account has been deleted")
+	if (!Number.isSafeInteger(user.quota + amount)) throw invalidRequest("account balance is too large", "delta")
+	const updated = await (await users()).findOneAndUpdate(
+		amount < 0 ? { _id: id, quota: { $gte: -amount } } : { _id: id },
+		{ $inc: { quota: amount }, $set: { updatedAt: new Date() } },
+	)
+	if (!updated) throw invalidRequest("the balance is smaller than the amount you want to take away", "delta")
+	await dropOwnedTokenCaches(id)
+	return updated
 }
 
 /**
@@ -299,16 +413,60 @@ export function tokenView(token: TokenDoc): TokenView {
 	return { ...rest, masked: maskKey(token.keyPrefix, token.keyLast4) }
 }
 
+export type TokenQuery = ListOptions & { q?: string; status?: string }
+
+async function tokenFilter(userId: string | undefined, query: TokenQuery): Promise<Record<string, unknown>> {
+	const clauses: Record<string, unknown>[] = []
+	if (userId) clauses.push({ userId })
+	const now = new Date()
+	const live = { $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }] }
+	if (query.status === "expired") clauses.push({ status: "enabled", expiresAt: { $lte: now, $ne: null } })
+	else if (query.status === "enabled") clauses.push({ status: "enabled" }, live)
+	else if (query.status === "disabled") clauses.push({ status: "disabled" })
+	const q = query.q?.trim()
+	if (q) {
+		const match = { $regex: containsPattern(q) }
+		// People look keys up by whoever owns them at least as often as by name.
+		const owners = await (await users()).find(
+			{ $or: [{ username: match }, { displayName: match }] },
+			{ limit: 200 },
+		)
+		// "sk-abcd…wxyz" pasted from an app still finds the key.
+		const bare = q.replace(/^sk-/i, "")
+		clauses.push({
+			$or: [
+				{ name: match },
+				{ keyPrefix: { $regex: containsPattern(bare.slice(0, 8)) } },
+				{ keyLast4: q.slice(-4) },
+				{ _id: q },
+				...(owners.length ? [{ userId: { $in: owners.map((owner) => owner._id) } }] : []),
+			],
+		})
+	}
+	return clauses.length === 0 ? {} : clauses.length === 1 ? clauses[0] : { $and: clauses }
+}
+
 export async function listTokens(
 	userId?: string,
-	options: ListOptions = {},
+	options: TokenQuery = {},
 ): Promise<TokenView[]> {
 	const { limit, skip } = page(options)
-	const filter = userId ? { userId } : {}
 	const rows = await (
 		await tokens()
-	).find(filter, { sort: { createdAt: -1 }, limit, skip })
+	).find(await tokenFilter(userId, options), { sort: { createdAt: -1 }, limit, skip })
 	return rows.map(tokenView)
+}
+
+export async function countTokens(userId?: string, options: TokenQuery = {}): Promise<number> {
+	return await (await tokens()).countDocuments(await tokenFilter(userId, options))
+}
+
+/** id -> username, for every table that would otherwise show a raw id. */
+export async function usernames(ids: Array<string | undefined>): Promise<Record<string, string>> {
+	const wanted = [...new Set(ids.filter((id): id is string => typeof id === "string" && id !== ""))].slice(0, 500)
+	if (wanted.length === 0) return {}
+	const rows = await (await users()).find({ _id: { $in: wanted } }, { limit: 500 })
+	return Object.fromEntries(rows.map((row) => [row._id, row.username]))
 }
 
 export async function getToken(id: string): Promise<TokenDoc> {
@@ -613,6 +771,11 @@ async function sealKeysFor(
 	return docs
 }
 
+async function assertChannelNameFree(name: string, ownerId?: string): Promise<void> {
+	const owner = await (await channels()).findOne({ name })
+	if (owner && owner._id !== ownerId) throw invalidRequest(`a channel named "${name}" already exists`, "name")
+}
+
 export async function createChannel(
 	input: Record<string, unknown>,
 ): Promise<ChannelView> {
@@ -642,8 +805,9 @@ export async function createChannel(
 	}
 	if (doc.groups.length === 0) doc.groups = ["default"]
 	if (typeof input.testModel === "string" && input.testModel.trim()) {
-		doc.testModel = input.testModel.trim()
+		doc.testModel = input.testModel.trim().slice(0, 200)
 	}
+	await assertChannelNameFree(doc.name)
 
 	const sealed = await sealKeysFor(id, secrets)
 	await (await channels()).insertOne(doc)
@@ -665,8 +829,12 @@ export async function updateChannel(
 	const channel = await getChannel(id)
 	const update: Record<string, unknown> = { updatedAt: new Date() }
 
-	if (patch.name !== undefined)
-		update.name = requireText(patch.name, "name", 120)
+	if (patch.name !== undefined) {
+		const name = requireText(patch.name, "name", 120)
+		await assertChannelNameFree(name, id)
+		update.name = name
+	}
+	if (patch.type !== undefined) update.type = asChannelType(patch.type)
 	if (patch.baseUrl !== undefined)
 		update.baseUrl = requireText(patch.baseUrl, "baseUrl", 500)
 	if (patch.status !== undefined)
@@ -681,8 +849,12 @@ export async function updateChannel(
 	if (patch.weight !== undefined) {
 		update.weight = optionalNumber(patch.weight, "weight", channel.weight)
 	}
-	if (patch.groups !== undefined)
-		update.groups = stringList(patch.groups, "groups")
+	if (patch.groups !== undefined) {
+		// An empty list used to be stored as is, which made the channel
+		// unreachable for everyone; creation already falls back to "default".
+		const groups = stringList(patch.groups, "groups")
+		update.groups = groups.length ? groups : ["default"]
+	}
 	if (patch.models !== undefined)
 		update.models = stringList(patch.models, "models")
 	if (patch.modelMapping !== undefined)
@@ -690,7 +862,7 @@ export async function updateChannel(
 	if (patch.headers !== undefined) update.headers = asHeaders(patch.headers)
 	if (patch.config !== undefined) update.config = channelConfig(patch.config)
 	if (patch.testModel !== undefined)
-		update.testModel = String(patch.testModel).slice(0, 200)
+		update.testModel = String(patch.testModel).trim().slice(0, 200)
 	if (patch.rpmLimit !== undefined)
 		update.rpmLimit = optionalNumber(patch.rpmLimit, "rpmLimit", 0)
 
@@ -719,9 +891,13 @@ export async function replaceChannelKeys(
 	if (secrets.length === 0)
 		throw invalidRequest("at least one key is required", "keys")
 	const sealed = await sealKeysFor(id, secrets)
-	const collection = await channelKeys()
-	await collection.deleteMany({ channelId: id })
-	await collection.insertMany(sealed)
+	// Swap both sides together: a failure between the delete and the insert
+	// used to leave the channel with no key at all.
+	await (await getDb()).transaction(async (db) => {
+		const collection = db.collection<ChannelKeyDoc>(COLLECTIONS.channelKeys)
+		await collection.deleteMany({ channelId: id })
+		await collection.insertMany(sealed)
+	})
 	return sealed.length
 }
 

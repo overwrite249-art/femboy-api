@@ -58,6 +58,7 @@ const PREFERENCE_ROWS: Array<{ name: PreferenceName; title: string; hint: string
 	{ name: "stitching", title: "Stitching", hint: "The dashed sewn edges on cards and dividers." },
 	{ name: "cats", title: "Cats", hint: "Lively cats hop around; calm ones just sit there." },
 	{ name: "motion", title: "Motion", hint: "Reduced turns off animation everywhere, cats included." },
+	{ name: "effects", title: "Effects", hint: "Light drops blur, shadows and looping motion for slow devices. Automatic decides from this device's speed." },
 	{ name: "numbers", title: "Numbers", hint: "How counts and quota balances are written." },
 	{ name: "dates", title: "Dates", hint: "Timestamps in logs, keys and the audit trail." },
 ]
@@ -279,9 +280,9 @@ export default function SettingsPage() {
 	return (
 		<>
 			<PageHeader
-				eyebrow="System"
-				title="Settings"
-				description="Personalize the console and review non-secret gateway configuration."
+				eyebrow="system"
+				title="Preferences"
+				description="How the console looks to you, how you sign in, and any extra stored values."
 				actions={staff ? <RefreshButton onClick={list.reload} loading={list.loading} /> : undefined}
 			/>
 			<ErrorNote message={error || list.error} />
@@ -311,8 +312,7 @@ export default function SettingsPage() {
 					</dl>
 					<p className="privacy-note">
 						<ShieldCheck size={16} />
-						Console sessions and API keys are separate. Sign out from the
-						account control in the sidebar.
+						Your password and balance are on the My account page.
 					</p>
 				</Panel>
 			</div>

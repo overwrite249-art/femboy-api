@@ -93,6 +93,7 @@ function publicUser(user: UserDoc): Record<string, unknown> {
 		quota: user.quota,
 		usedQuota: user.usedQuota,
 		requestCount: user.requestCount,
+		quotaPerUnit: config.quotaPerUnit,
 	}
 }
 

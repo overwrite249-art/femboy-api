@@ -82,8 +82,8 @@ export default function SetupPage() {
 	return (
 		<div className="setup-content">
 			<PageHeader
-				eyebrow="System"
-				title="Deployment"
+				eyebrow="system"
+				title="Scheduler"
 				description="Connect the maintenance scheduler once. Health checks, usage flushing and housekeeping then run on schedule."
 				actions={
 					<>

@@ -141,71 +141,11 @@ export async function partitionMaintenance(): Promise<Record<string, unknown>> {
  */
 export async function healthCheck(): Promise<Record<string, unknown>> {
 	const enabled = await (await channels()).find({ status: "enabled" })
-	const results: Array<{ channelId: string; ok: boolean; detail?: string }> = []
+	const results: ProbeResult[] = []
 	const limit = Math.max(1, config.channelTestConcurrency)
 
-	async function probe(channel: Record<string, unknown>): Promise<void> {
-		const channelId = String(channel._id)
-		// Task platforms (Midjourney, Suno, ...) have no chat endpoint to ping.
-		// Probing them with a chat body failed every time and fed the breaker
-		// until the auto-disable threshold switched working channels off.
-		try {
-			dialectFor(String(channel.type))
-		} catch {
-			results.push({ channelId, ok: true, detail: "skipped: task platform has no chat probe" })
-			return
-		}
-		const listed = Array.isArray(channel.models)
-			? channel.models.find((entry): entry is string => typeof entry === "string" && entry !== "" && entry !== "*")
-			: undefined
-		const model =
-			(typeof channel.testModel === "string" && channel.testModel !== ""
-				? channel.testModel
-				: listed ?? config.channelTestModel) || config.channelTestModel
-
-		if (model === "") {
-			results.push({ channelId, ok: false, detail: "no test model configured" })
-			return
-		}
-
-		try {
-			const key = await pickChannelKey(channelId)
-			const wire = dialectFor(channel.type as string)
-			const body = transformRequest({
-				from: "openai",
-				to: wire,
-				body: { model, messages: [{ role: "user", content: "ping" }], max_tokens: 1 },
-				model,
-			})
-			const url = upstreamUrlFor(channel as never, { endpoint: "chat", model, stream: false })
-			const headers = buildUpstreamHeaders({
-				clientHeaders: new Headers(),
-				authHeaders: providerAuthHeaders(channel.type as string, key.secret),
-				channelHeaders: (channel.headers as Record<string, string>) ?? {},
-				contentType: "application/json",
-			})
-
-			const response = await upstreamFetch(
-				url,
-				{ method: "POST", headers, body: JSON.stringify(body) },
-				{ headerTimeoutMs: 10_000, maxBytes: 64 * 1024 },
-			)
-			const ok = response.ok
-			void response.body?.cancel().catch(() => {})
-			await recordChannelOutcome(channelId, ok)
-			results.push({ channelId, ok, detail: ok ? undefined : `status ${response.status}` })
-		} catch (error) {
-			await recordChannelOutcome(channelId, false).catch(() => {})
-			results.push({
-				channelId,
-				ok: false,
-				detail: error instanceof Error ? error.message : "probe failed",
-			})
-		}
-	}
-
 	for (let i = 0; i < enabled.length; i += limit) {
-		await Promise.all(enabled.slice(i, i + limit).map((channel) => probe(channel)))
+		results.push(...(await Promise.all(enabled.slice(i, i + limit).map((channel) => probeChannel(channel)))))
 	}
 
 	// Routing reads a denormalised ability table; refresh it while we are here.
@@ -215,6 +155,85 @@ export async function healthCheck(): Promise<Record<string, unknown>> {
 		probed: results.length,
 		healthy: results.filter((r) => r.ok).length,
 		results: results.slice(0, 50),
+	}
+}
+
+export type ProbeResult = {
+	channelId: string
+	name: string
+	ok: boolean
+	model?: string
+	elapsedMs?: number
+	detail?: string
+}
+
+/**
+ * Probes one channel. Live traffic and probes feed the same breaker, except
+ * for a channel that is switched off: testing it before turning it back on
+ * must not add failures to a channel nobody is using.
+ */
+export async function probeChannel(channel: Record<string, unknown>): Promise<ProbeResult> {
+	const channelId = String(channel._id)
+	const result: ProbeResult = { channelId, name: String(channel.name ?? ""), ok: false }
+	const live = channel.status === "enabled"
+
+	// Task platforms (Midjourney, Suno, ...) have no chat endpoint to ping.
+	// Probing them with a chat body failed every time and fed the breaker
+	// until the auto-disable threshold switched working channels off.
+	try {
+		dialectFor(String(channel.type))
+	} catch {
+		return { ...result, ok: true, detail: "skipped: task platform has no chat probe" }
+	}
+	const listed = Array.isArray(channel.models)
+		? channel.models.find((entry): entry is string => typeof entry === "string" && entry !== "" && entry !== "*")
+		: undefined
+	const model =
+		(typeof channel.testModel === "string" && channel.testModel !== ""
+			? channel.testModel
+			: listed ?? config.channelTestModel) || config.channelTestModel
+	if (model === "") return { ...result, detail: "no test model configured" }
+
+	const started = Date.now()
+	try {
+		const key = await pickChannelKey(channelId)
+		const wire = dialectFor(channel.type as string)
+		const body = transformRequest({
+			from: "openai",
+			to: wire,
+			body: { model, messages: [{ role: "user", content: "ping" }], max_tokens: 1 },
+			model,
+		})
+		const url = upstreamUrlFor(channel as never, { endpoint: "chat", model, stream: false })
+		const headers = buildUpstreamHeaders({
+			clientHeaders: new Headers(),
+			authHeaders: providerAuthHeaders(channel.type as string, key.secret),
+			channelHeaders: (channel.headers as Record<string, string>) ?? {},
+			contentType: "application/json",
+		})
+		const response = await upstreamFetch(
+			url,
+			{ method: "POST", headers, body: JSON.stringify(body) },
+			{ headerTimeoutMs: 10_000, maxBytes: 64 * 1024 },
+		)
+		const ok = response.ok
+		void response.body?.cancel().catch(() => {})
+		if (live) await recordChannelOutcome(channelId, ok)
+		return {
+			...result,
+			ok,
+			model,
+			elapsedMs: Date.now() - started,
+			detail: ok ? undefined : `status ${response.status}`,
+		}
+	} catch (error) {
+		if (live) await recordChannelOutcome(channelId, false).catch(() => {})
+		return {
+			...result,
+			model,
+			elapsedMs: Date.now() - started,
+			detail: error instanceof Error ? error.message : "probe failed",
+		}
 	}
 }
 
