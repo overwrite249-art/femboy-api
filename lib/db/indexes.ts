@@ -108,17 +108,26 @@ export const USAGE_INDEXES: IndexSpec[] = [
 	{ key: { createdAt: 1 }, name: "ttl_usage", expireAfterSeconds: 180 * 86_400 },
 ]
 
+/** Collections checked at the same time; stays below the default pool of 10. */
+const INDEX_CONCURRENCY = 6
+
+/**
+ * Applies every index. This runs before the first request of each new
+ * container, so the collections go side by side: one after another, sixteen
+ * round trips to a distant cluster added whole seconds to that request.
+ */
 export async function ensureIndexes(db: Database, usageBuckets: string[] = []): Promise<string[]> {
-	const applied: string[] = []
-	for (const [name, specs] of Object.entries(INDEXES)) {
-		if (specs.length === 0) continue
-		await db.collection(name).createIndexes(specs)
-		applied.push(`${name}: ${specs.map((s) => s.name).join(", ")}`)
+	const jobs: Array<[string, IndexSpec[]]> = [
+		...Object.entries(INDEXES).filter(([, specs]) => specs.length > 0),
+		...usageBuckets.map((bucket): [string, IndexSpec[]] => [usageCollectionName(bucket), USAGE_INDEXES]),
+	]
+	let next = 0
+	async function worker(): Promise<void> {
+		while (next < jobs.length) {
+			const [name, specs] = jobs[next++]
+			await db.collection(name).createIndexes(specs)
+		}
 	}
-	for (const bucket of usageBuckets) {
-		const name = usageCollectionName(bucket)
-		await db.collection(name).createIndexes(USAGE_INDEXES)
-		applied.push(`${name}: ${USAGE_INDEXES.map((s) => s.name).join(", ")}`)
-	}
-	return applied
+	await Promise.all(Array.from({ length: Math.min(INDEX_CONCURRENCY, jobs.length) }, worker))
+	return jobs.map(([name, specs]) => `${name}: ${specs.map((s) => s.name).join(", ")}`)
 }

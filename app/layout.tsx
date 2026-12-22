@@ -5,6 +5,7 @@ import "./globals.css"
 import "./cozy.css"
 import "./cats.css"
 import "./preferences.css"
+import { config } from "../lib/config/env.ts"
 import { preferencesBootScript } from "../lib/console/preferences.ts"
 import { publicSiteSettings } from "../lib/site/settings.ts"
 import { AnnouncementBar } from "./components/announcement.tsx"
@@ -54,7 +55,10 @@ export const dynamic = "force-dynamic"
 
 export async function generateMetadata() {
 	const site = await publicSiteSettings()
+	const base = config.publicBaseUrl
 	return {
+		// Link previews need a full address for their picture.
+		...(URL.canParse(base) ? { metadataBase: new URL(base) } : {}),
 		title: { default: site.branding.siteName, template: `%s · ${site.branding.siteName}` },
 		description: site.branding.tagline ||
 			"A self-hosted AI gateway that speaks OpenAI, Anthropic and Gemini over one key.",
