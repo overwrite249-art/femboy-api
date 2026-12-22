@@ -71,7 +71,7 @@ const nextConfig = {
 					{ key: "Cross-Origin-Opener-Policy", value: "same-origin" },
 					{ key: "X-Robots-Tag", value: "noindex, nofollow" },
 					{ key: "Content-Security-Policy", value: CSP },
-					{ key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), browsing-topics=(), payment=(), usb=()" },
+					{ key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
 					{ key: "Cross-Origin-Resource-Policy", value: "same-origin" },
 					{ key: "X-DNS-Prefetch-Control", value: "off" },
 				],

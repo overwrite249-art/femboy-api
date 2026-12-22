@@ -62,6 +62,11 @@ async function request<T>(
 		body: body === undefined ? undefined : JSON.stringify(body),
 	})
 
+	// The session ended somewhere else (password reset, sign-out in another
+	// tab). Say so once; the layout sends the person to sign in again.
+	if (response.status === 401 || (response.status === 403 && path.startsWith("/api/admin/")))
+		window.dispatchEvent(new Event("console:recheck-session"))
+
 	const text = await response.text()
 	let parsed: unknown = null
 	if (text.length > 0) {
@@ -108,20 +113,27 @@ export type ConsoleUser = {
 	group?: string
 	quota?: number
 	usedQuota?: number
+	quotaPerUnit?: number
 }
 
+/**
+ * null means "signed out". A network error or a 5xx throws instead: treating
+ * those as signed out used to bounce people to the sign-in page whenever the
+ * connection hiccuped between two pages.
+ */
 export async function loadSession(): Promise<ConsoleUser | null> {
-	try {
-		const body = await api.get<{ user: ConsoleUser | null }>(
-			"/api/auth/session",
-		)
-		return body.user ?? null
-	} catch {
-		return null
-	}
+	const body = await api.get<{ user: ConsoleUser | null }>("/api/auth/session")
+	return body.user ?? null
 }
 
 export async function signOut(): Promise<void> {
 	// A failed request has neither cleared nor revoked the HttpOnly cookie.
 	await api.post("/api/auth/logout")
+}
+
+export function messageOf(cause: unknown, fallback = "The request was refused."): string {
+	const text = cause instanceof Error && cause.message ? cause.message : fallback
+	if (text === "Failed to fetch" || text.startsWith("NetworkError"))
+		return "The gateway could not be reached. Check your connection and try again."
+	return text.charAt(0).toUpperCase() + text.slice(1)
 }

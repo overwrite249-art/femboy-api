@@ -9,12 +9,12 @@
 import { useEffect, useRef, useState } from "react"
 import type { FormEvent, ReactNode } from "react"
 import Link from "next/link"
-import { Eye, Megaphone, RotateCcw, Save, ShieldAlert, Sparkles, UserPlus, Wrench } from "lucide-react"
+import { Eye, Megaphone, RotateCcw, Save, Sparkles, UserPlus, Wrench } from "lucide-react"
 import { useConfirm, useToast } from "../../components/interface.tsx"
 import { Cat } from "../../components/cats.tsx"
 import { api } from "../api.ts"
 import { useSession } from "../session-context.tsx"
-import { Callout, ErrorNote, Loading, PageHeader, Panel, RefreshButton, useApi } from "../ui.tsx"
+import { AmountField, Callout, ErrorNote, Loading, PageHeader, Panel, RefreshButton, useApi } from "../ui.tsx"
 import type { SiteSettings } from "../../../lib/site/settings.ts"
 
 const ACCENTS: Array<[string, string, string]> = [
@@ -118,7 +118,7 @@ export default function SiteSettingsPage() {
 	return (
 		<>
 			<PageHeader
-				eyebrow="System"
+				eyebrow="system"
 				title="Site settings"
 				description="Branding, the announcement banner, sign-up, maintenance mode and what new visitors see first."
 				actions={
@@ -234,11 +234,14 @@ export default function SiteSettingsPage() {
 										<option value="closed">Nobody (invite only)</option>
 									</select>
 								</Field>
-								<Field id="newUserQuota" label="Starting balance for new accounts" hint="Quota units. 0 means new users need a redemption code or an admin top-up.">
-									<input id="newUserQuota" type="number" min={0} step={1} disabled={!root}
-										value={form.access.newUserQuota}
-										onChange={(event) => update("access", "newUserQuota", Math.max(0, Math.floor(Number(event.target.value) || 0)))} />
-								</Field>
+								<AmountField label="Starting balance for new accounts" per={session?.quotaPerUnit || 500_000} disabled={!root}
+									units={form.access.newUserQuota}
+									onChange={(units) => update("access", "newUserQuota", units ?? 0)}
+									hint="Zero means new people need a credit code or a top-up before their first request." />
+								<Toggle id="selfServiceKeys" checked={form.access.selfServiceKeys} disabled={!root}
+									onChange={(value) => update("access", "selfServiceKeys", value)}
+									label="People can create their own keys"
+									hint="From My account, up to 20 each, limited by their balance. Leave off if you hand out keys restricted to certain models." />
 								<Field id="newUserGroup" label="Group for new accounts" hint="Letters, digits, - and _.">
 									<input id="newUserGroup" value={form.access.newUserGroup} maxLength={64} disabled={!root} pattern="[A-Za-z0-9_\-]+"
 										onChange={(event) => update("access", "newUserGroup", event.target.value)} />
@@ -320,8 +323,8 @@ export default function SiteSettingsPage() {
 
 					<div className="site-savebar" data-dirty={dirty}>
 						<span>
-							{dirty ? <Sparkles size={16} /> : <ShieldAlert size={16} />}
-							{dirty ? "You have unsaved changes." : "Every field is validated on the server; links must be https:// or a path."}
+							<Sparkles size={16} />
+							You have unsaved changes.
 						</span>
 						<div>
 							<button className="btn" type="button" disabled={!dirty || busy}

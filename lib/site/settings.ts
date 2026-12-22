@@ -56,6 +56,12 @@ export type SiteSettings = {
 		loginNotice: string
 		/** Hide the password form when only OAuth should be used (admins keep it via ?password=1). */
 		hidePasswordLogin: boolean
+		/**
+		 * Ordinary users may create their own gateway keys from My account.
+		 * Off by default: a key an operator scoped to certain models is no
+		 * restriction if its owner can mint an unscoped one next to it.
+		 */
+		selfServiceKeys: boolean
 	}
 	maintenance: {
 		/** Refuses relay traffic from ordinary users with a 503. Staff keys still work. */
@@ -98,6 +104,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
 		newUserGroup: "default",
 		loginNotice: "",
 		hidePasswordLogin: false,
+		selfServiceKeys: false,
 	},
 	maintenance: { enabled: false, message: "The gateway is down for maintenance. Please try again shortly." },
 	defaults: { theme: "system", accent: "berry", cats: "lively" },
@@ -214,6 +221,7 @@ export function normalizeSiteSettings(input: unknown, base: SiteSettings = DEFAU
 			newUserGroup: group && /^[A-Za-z0-9_-]+$/.test(group) ? group : "default",
 			loginNotice: text(x.loginNotice, "access.loginNotice", 280, base.access.loginNotice, strict),
 			hidePasswordLogin: flag(x.hidePasswordLogin, "access.hidePasswordLogin", base.access.hidePasswordLogin, strict),
+			selfServiceKeys: flag(x.selfServiceKeys, "access.selfServiceKeys", base.access.selfServiceKeys, strict),
 		},
 		maintenance: {
 			enabled: flag(m.enabled, "maintenance.enabled", base.maintenance.enabled, strict),
@@ -257,6 +265,9 @@ export async function getSiteSettings(): Promise<SiteSettings> {
 
 /** Merges a partial update over the current settings, validating strictly. */
 export async function updateSiteSettings(patch: unknown): Promise<SiteSettings> {
+	// Merge over what is stored now, not a cached copy: another instance may
+	// have saved a different section seconds ago, and it must survive this one.
+	clearSiteSettingsCache()
 	const current = await getSiteSettings()
 	const next = normalizeSiteSettings(patch, current, true)
 	await (await settings()).updateOne(

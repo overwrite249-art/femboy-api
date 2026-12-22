@@ -1,249 +1,98 @@
 "use client"
-import { useState } from "react"
-import { Download, Eye, ShieldCheck } from "lucide-react"
-import { CopyButton, Dialog } from "../../components/interface.tsx"
-import {
-	downloadCsv,
-	matchesSearch,
-} from "../../../lib/console/client-utils.ts"
-import {
-	Empty,
-	ErrorNote,
-	Loading,
-	PageHeader,
-	Pagination,
-	Panel,
-	Pill,
-	RefreshButton,
-	SearchInput,
-	formatDate,
-	useApi,
-} from "../ui.tsx"
-type AuditRow = {
-	_id: string
-	actorId?: string
-	actorRole?: string
-	action?: string
-	targetType?: string
-	targetId?: string
-	ipHash?: string
-	createdAt?: string
-}
+import { useEffect, useState } from "react"
+import Link from "next/link"
+import { ChevronLeft, ChevronRight, Download, ShieldCheck } from "lucide-react"
+import { downloadCsv } from "../../../lib/console/client-utils.ts"
+import { auditSentence } from "../../../lib/console/audit-text.ts"
+import { Empty, ErrorNote, Loading, PageHeader, Panel, RefreshButton, formatDate, useApi, useParam, withQuery } from "../ui.tsx"
+
+type Entry = { _id: string; actorId?: string; actorRole?: string; action?: string; targetType?: string; targetId?: string; meta?: Record<string, unknown>; ipHash?: string; createdAt?: string }
+const SIZE = 50
+const AREAS = [["", "Everything"], ["user", "Users"], ["token", "Keys"], ["channel", "Channels"], ["pricing", "Prices"], ["mapping", "Aliases"], ["groupRatio", "Discounts"], ["redemption", "Credit codes"], ["site", "Site settings"], ["setting", "Stored values"], ["setup", "Scheduler"], ["auth", "Sign-ins"], ["auth.login.failed", "Failed sign-ins"]] as const
+
 export default function AuditPage() {
+	const [area, setArea] = useParam("action")
+	const [actor, setActor] = useParam("actor")
 	const [page, setPage] = useState(0)
-	const [query, setQuery] = useState("")
-	const [action, setAction] = useState("all")
-	const [detail, setDetail] = useState<AuditRow | null>(null)
-	const list = useApi<{ audit: AuditRow[] }>(
-		`/api/admin/audit?limit=51&skip=${page * 50}`,
-	)
+	useEffect(() => setPage(0), [area, actor])
+	const list = useApi<{ audit: Entry[]; names: Record<string, string>; quotaPerUnit: number }>(withQuery("/api/admin/audit", { limit: SIZE + 1, skip: page * SIZE, action: area, actorId: actor }))
+	const people = useApi<{ users: { _id: string; username: string; role: string }[] }>("/api/admin/users?limit=200&sort=name")
+	const names = list.data?.names ?? {}
 	const loaded = list.data?.audit ?? []
-	const pageRows = loaded.slice(0, 50)
-	const rows = pageRows.filter(
-		(row) =>
-			matchesSearch(
-				query,
-				row.action,
-				row.actorRole,
-				row.actorId,
-				row.targetType,
-				row.targetId,
-			) &&
-			(action === "all" || row.action === action),
-	)
+	const rows = loaded.slice(0, SIZE)
+	const days = new Map<string, Entry[]>()
+	for (const row of rows) {
+		const day = row.createdAt ? new Date(row.createdAt).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }) : "Undated"
+		days.set(day, [...(days.get(day) ?? []), row])
+	}
 	function exportRows() {
-		downloadCsv(
-			`gateway-audit-page-${page + 1}.csv`,
-			[
-				"Timestamp",
-				"Action",
-				"Target type",
-				"Target ID",
-				"Actor role",
-				"Actor ID",
-			],
-			rows.map((row) => [
-				row.createdAt,
-				row.action,
-				row.targetType,
-				row.targetId,
-				row.actorRole,
-				row.actorId,
-			]),
-		)
+		downloadCsv(`gateway-audit-page-${page + 1}.csv`, ["Time", "Who", "Role", "Action", "Target type", "Target ID", "Details"],
+			rows.map((row) => [row.createdAt, names[row.actorId ?? ""] ?? row.actorId, row.actorRole, row.action, row.targetType, row.targetId, JSON.stringify(row.meta ?? {})]))
 	}
 	return (
 		<>
 			<PageHeader
-				eyebrow="System"
+				eyebrow="system"
 				title="Audit trail"
-				description="Review administrative changes, trace who did what, and export the records you need."
+				description="Who changed what, and when. Kept for 400 days; secrets are never written here."
 				actions={
 					<>
 						<RefreshButton onClick={list.reload} loading={list.loading} />
-						<button
-							className="btn"
-							type="button"
-							onClick={exportRows}
-							disabled={!rows.length || list.loading}
-						>
-							<Download size={16} />
-							Export page
-						</button>
+						<button className="btn btn-small" type="button" onClick={exportRows} disabled={!rows.length}><Download size={16} />Export page</button>
 					</>
 				}
 			/>
 			<ErrorNote message={list.error} />
-			<Panel title="Administrative events" note="Newest first">
+			<Panel>
 				<div className="toolbar">
-					<SearchInput
-						value={query}
-						onChange={setQuery}
-						placeholder="Search this page by action, actor, or target…"
-					/>
-					<span className="filter-control">
-						<select
-							aria-label="Filter audit action on this page"
-							value={action}
-							onChange={(event) => setAction(event.target.value)}
-						>
-							<option value="all">All actions on this page</option>
-							{Array.from(
-								new Set(pageRows.map((row) => row.action).filter(Boolean)),
-							)
-								.sort()
-								.map((value) => (
-									<option key={value}>{value}</option>
-								))}
-						</select>
-					</span>
+					<span className="filter-control"><select aria-label="Filter by area" value={area} onChange={(event) => setArea(event.target.value)}>{AREAS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></span>
+					<span className="filter-control"><select aria-label="Filter by person" value={actor} onChange={(event) => setActor(event.target.value)}><option value="">Anyone</option>{(people.data?.users ?? []).map((person) => <option key={person._id} value={person._id}>{person.username}</option>)}</select></span>
 				</div>
-				{list.loading && !list.data ? (
-					<Loading />
-				) : rows.length ? (
-					<div
-						className="table-wrap"
-						role="region"
-						tabIndex={0}
-						aria-label="Audit table, scroll for more columns"
-					>
-						<table>
-							<thead>
-								<tr>
-									<th>Time</th>
-									<th>Action</th>
-									<th>Target</th>
-									<th>Actor</th>
-									<th>
-										<span className="sr-only">Inspect</span>
-									</th>
-								</tr>
-							</thead>
-							<tbody>
-								{rows.map((row) => (
-									<tr key={row._id}>
-										<td className="hint">{formatDate(row.createdAt)}</td>
-										<td>
-											<Pill tone="info">{row.action ?? "—"}</Pill>
-										</td>
-										<td>
-											{row.targetType ?? "—"}
-											<div className="hint mono">{row.targetId ?? ""}</div>
-										</td>
-										<td>
-											{row.actorRole ?? "—"}
-											<div className="hint mono">{row.actorId ?? ""}</div>
-										</td>
-										<td>
-											<button
-												className="icon-btn"
-												type="button"
-												aria-label={"Inspect event " + row._id}
-												onClick={() => setDetail(row)}
-											>
-												<Eye size={17} />
-											</button>
-										</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
+				{!list.data ? (list.loading ? <Loading rows={6} /> : null) : rows.length ? (
+					<div className="audit-days" aria-busy={list.loading || undefined}>
+						{[...days].map(([day, entries]) => (
+							<section key={day}>
+								<h3>{day}</h3>
+								<ul>
+									{entries.map((row) => {
+										const who = names[row.actorId ?? ""] ?? (row.actorId === "unknown" ? "Someone" : "A deleted user")
+										const { text, target, href, notes } = auditSentence(row, names, list.data?.quotaPerUnit)
+										return (
+											<li key={row._id} data-bad={row.action === "auth.login.failed" || undefined}>
+												<details>
+													<summary>
+														<time>{row.createdAt ? new Date(row.createdAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "—"}</time>
+														<span><strong>{who}</strong> {text}{target ? <> {href ? <Link className="link" href={href}>{target}</Link> : <code>{target}</code>}</> : null}{notes ? <small>{notes}</small> : null}</span>
+													</summary>
+													<dl className="detail-list">
+														{([["Action", row.action], ["Target", `${row.targetType ?? ""} ${row.targetId ?? ""}`], ["Role at the time", row.actorRole], ["Exact time", formatDate(row.createdAt)], ["Address fingerprint", row.ipHash?.slice(0, 12)], ["Details", row.meta && Object.keys(row.meta).length ? JSON.stringify(row.meta) : null]] as const).filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+													</dl>
+												</details>
+											</li>
+										)
+									})}
+								</ul>
+							</section>
+						))}
 					</div>
 				) : (
-					<Empty>
-						<h3>
-							{query || action !== "all"
-								? "No matching events"
-								: "No events recorded yet"}
-						</h3>
-						<p>
-							Changes to keys, channels, users, and configuration will appear
-							here.
-						</p>
-						{query || action !== "all" ? (
-							<button
-								className="btn btn-small"
-								type="button"
-								onClick={() => {
-									setQuery("")
-									setAction("all")
-								}}
-							>
-								Clear filters
-							</button>
-						) : null}
+					<Empty spot={area || actor ? "box" : "scroll"} cat="tuxedo">
+						<h3>{area || actor ? "Nothing matches" : "Nothing has changed yet"}</h3>
+						<p>{area || actor ? "Try another area or person." : "Changes to people, keys, channels and prices show up here."}</p>
+						{area || actor ? <button className="btn btn-small" type="button" onClick={() => { setArea(""); setActor("") }}>Clear filters</button> : null}
 					</Empty>
 				)}
-				<Pagination
-					page={page}
-					hasMore={loaded.length > 50}
-					loading={list.loading}
-					count={rows.length}
-					onPage={(value) => {
-						setPage(value)
-						setAction("all")
-					}}
-				/>
-			</Panel>
-			<p className="privacy-note">
-				<ShieldCheck size={16} />
-				Client addresses are hashed, not stored as raw IPs. Exports include only
-				the filtered page’s allowlisted metadata, not credentials or raw event
-				payloads.
-			</p>
-			<Dialog
-				open={Boolean(detail)}
-				title="Audit event"
-				onClose={() => setDetail(null)}
-			>
-				{detail ? (
-					<div className="dialog-body">
-						<div className="endpoint-box">
-							<label>Event ID</label>
-							<div>
-								<code>{detail._id}</code>
-								<CopyButton value={detail._id} label="Copy event ID" iconOnly />
-							</div>
+				{page > 0 || loaded.length > SIZE ? (
+					<div className="pagination">
+						<span className="hint">Page {page + 1}</span>
+						<div>
+							<button type="button" className="btn btn-small" disabled={page === 0 || list.loading} onClick={() => setPage(page - 1)}><ChevronLeft size={16} />Newer</button>
+							<button type="button" className="btn btn-small" disabled={loaded.length <= SIZE || list.loading} onClick={() => setPage(page + 1)}>Older<ChevronRight size={16} /></button>
 						</div>
-						<dl className="detail-list">
-							{[
-								["Action", detail.action],
-								["Target type", detail.targetType],
-								["Target ID", detail.targetId],
-								["Actor role", detail.actorRole],
-								["Actor ID", detail.actorId],
-								["Recorded", formatDate(detail.createdAt)],
-								["Source hash prefix", detail.ipHash?.slice(0, 12)],
-							].map(([label, value]) => (
-								<div key={label}>
-									<dt>{label}</dt>
-									<dd>{value || "—"}</dd>
-								</div>
-							))}
-						</dl>
 					</div>
 				) : null}
-			</Dialog>
+			</Panel>
+			<p className="privacy-note"><ShieldCheck size={16} />Addresses are stored as one-way fingerprints: the same person looks the same, but the address cannot be read back.</p>
 		</>
 	)
 }

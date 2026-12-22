@@ -1,13 +1,17 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import type { ReactNode } from "react"
+import { useSearchParams } from "next/navigation"
 
-import { api } from "./api.ts"
+import { api, messageOf } from "./api.ts"
 import { CopyButton } from "../components/interface.tsx"
 import { Cat } from "../components/cats.tsx"
+import type { CatColor } from "../components/cats.tsx"
+import { Spot } from "../components/spots.tsx"
+import type { SpotName } from "../components/spots.tsx"
 import { preference } from "../components/preferences.tsx"
-import { RefreshCw, Search, ChevronLeft, ChevronRight } from "lucide-react"
+import { CircleAlert, CircleCheck, Info, RefreshCw, Search, ChevronLeft, ChevronRight, X } from "lucide-react"
 
 /* ------------------------------------------------------------- formatting */
 
@@ -23,8 +27,13 @@ export function formatNumber(value: unknown): string {
 export function formatUsd(value: unknown): string {
 	const num = typeof value === "number" ? value : Number(value ?? 0)
 	if (!Number.isFinite(num)) return "$0.00"
-	if (num !== 0 && Math.abs(num) < 0.01) return "<$0.01"
-	return "$" + num.toFixed(2)
+	if (num !== 0 && Math.abs(num) < 0.01) return (num < 0 ? "-" : "") + "<$0.01"
+	return (num < 0 ? "-$" : "$") + Math.abs(num).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+/** Quota units as dollars; the exact unit count stays one hover away. */
+export function Money({ quota, per }: { quota: number; per: number }) {
+	return <span title={quota.toLocaleString("en-US") + " quota units"}>{formatUsd(quotaToUsd(quota, per))}</span>
 }
 
 export function formatPercent(part: number, whole: number): string {
@@ -47,7 +56,19 @@ export function formatDate(value: unknown): string {
 		const [unit, size] = units.find(([, span]) => Math.abs(seconds) >= span) ?? ["second", 1]
 		return new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(Math.round(seconds / size), unit)
 	}
-	return date.toLocaleString()
+	return date.toLocaleString(undefined, {
+		month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+		...(date.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }),
+	})
+}
+
+/** The same, without the time, for columns where the day is enough. */
+export function formatDay(value: unknown): string {
+	const date = new Date(String(value ?? ""))
+	if (!value || Number.isNaN(date.getTime())) return "\u2014"
+	const mode = preference("dates")
+	if (mode === "relative") return formatDate(value)
+	return date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric", ...(mode === "utc" ? { timeZone: "UTC" } : {}) })
 }
 
 export function quotaToUsd(quota: number, quotaPerUnit: number): number {
@@ -82,7 +103,7 @@ export function Panel(props: {
 
 export function StatCard(props: {
 	label: string
-	value: string
+	value: ReactNode
 	sub?: ReactNode
 }) {
 	return (
@@ -127,37 +148,43 @@ export function httpTone(status: unknown): Tone {
 }
 
 export function Callout(props: {
-	tone: "ok" | "warn" | "bad"
+	tone: "ok" | "warn" | "bad" | "info"
 	children: ReactNode
+	onDismiss?: () => void
 }) {
-	const glyph = props.tone === "ok" ? "\u2713" : "\u26a0"
+	const Icon = props.tone === "ok" ? CircleCheck : props.tone === "info" ? Info : CircleAlert
 	return (
 		<div
 			className={"callout callout-" + props.tone}
 			role={props.tone === "bad" ? "alert" : undefined}
 		>
-			<span className="callout-icon" aria-hidden="true">
-				{glyph}
-			</span>
+			<Icon className="callout-icon" size={19} aria-hidden="true" />
 			<div>{props.children}</div>
+			{props.onDismiss ? (
+				<button type="button" className="icon-btn callout-close" aria-label="Dismiss" onClick={props.onDismiss}>
+					<X size={16} />
+				</button>
+			) : null}
 		</div>
 	)
 }
 
-export function Empty(props: { children: ReactNode }) {
+export function Empty({
+	children,
+	spot = "hanger",
+	cat = "calico",
+}: {
+	children: ReactNode
+	spot?: SpotName
+	cat?: CatColor
+}) {
 	return (
 		<div className="empty">
-			<img
-				className="empty-art"
-				src="/images/hanger.webp"
-				alt=""
-				width={480}
-				height={398}
-				loading="lazy"
-				decoding="async"
-			/>
-			<Cat className="cat-in-empty" pose="sit" color="calico" />
-			{props.children}
+			<div className="empty-scene" aria-hidden="true">
+				<Spot name={spot} />
+				<Cat className="cat-in-empty" pose="sit" color={cat} />
+			</div>
+			{children}
 		</div>
 	)
 }
@@ -207,25 +234,24 @@ export function WelcomeBanner(props: {
 	)
 }
 
+/** Placeholder lines. One shimmer sweeps the block, not one per line. */
 export function Loading(props: { rows?: number }) {
-	const rows = props.rows ?? 3
-	const keys: number[] = []
-	for (let index = 0; index < rows; index += 1) keys.push(index)
 	return (
-		<div className="empty">
-			{keys.map((key) => (
+		<div className="loading-block" role="status" aria-label="Loading">
+			{Array.from({ length: props.rows ?? 3 }, (_, key) => (
 				<div className="skeleton" key={key} />
 			))}
 		</div>
 	)
 }
 
-export function Bar(props: { value: number; total: number }) {
+/** `limit` turns the bar red near the end; rankings leave it off. */
+export function Bar(props: { value: number; total: number; limit?: boolean }) {
 	const ratio = props.total > 0 ? Math.min(1, props.value / props.total) : 0
 	// Built as a variable so the JSX stays free of nested braces.
-	const fill = { width: (ratio * 100).toFixed(1) + "%" }
+	const fill = { transform: `scaleX(${ratio.toFixed(4)})` }
 	return (
-		<div className="bar">
+		<div className="bar" data-full={(props.limit && ratio >= 0.9) || undefined}>
 			<span style={fill} />
 		</div>
 	)
@@ -301,10 +327,7 @@ export function useApi<T>(path: string | null): Resource<T> {
 					setState((current) => ({
 						...current,
 						path,
-						error:
-							cause instanceof Error
-								? cause.message
-								: "The request was refused.",
+						error: messageOf(cause),
 						loading: false,
 					}))
 			})
@@ -424,5 +447,424 @@ export function Pagination({
 				</button>
 			</div>
 		</div>
+	)
+}
+
+/* --------------------------------------------------------- small helpers */
+
+/** The value, once it has stopped changing. Keeps search off the network. */
+export function useSettled<T>(value: T, delay = 280): T {
+	const [settled, setSettled] = useState(value)
+	useEffect(() => {
+		const timer = setTimeout(() => setSettled(value), delay)
+		return () => clearTimeout(timer)
+	}, [value, delay])
+	return settled
+}
+
+/** State seeded from ?name=, and re-seeded when a link changes it. */
+export function useParam(name: string, fallback = ""): [string, (value: string) => void] {
+	const given = useSearchParams()?.get(name) ?? fallback
+	const [value, setValue] = useState(given)
+	useEffect(() => setValue(given), [given])
+	return [value, setValue]
+}
+
+/** Builds "/path?a=1" from the values that are set. */
+export function withQuery(path: string, query: Record<string, string | number | undefined>): string {
+	const params = new URLSearchParams()
+	for (const [name, value] of Object.entries(query))
+		if (value !== undefined && value !== "" && value !== "all") params.set(name, String(value))
+	const text = params.toString()
+	return text ? path + "?" + text : path
+}
+
+export function splitList(value: string): string[] {
+	return [...new Set(value.split(/[\n,]/).map((part) => part.trim()).filter(Boolean))]
+}
+
+/** Counts up once when a number first appears; later changes just swap. */
+export function CountUp({ value, format }: { value: number; format: (value: number) => string }) {
+	const ref = useRef<HTMLSpanElement>(null)
+	const seen = useRef(false)
+	useEffect(() => {
+		const node = ref.current
+		if (!node || seen.current) return
+		seen.current = true
+		const root = document.documentElement.dataset
+		if (!value || root.lite === "on" || root.motion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches) return
+		const started = performance.now()
+		let frame = 0
+		const step = (now: number) => {
+			const t = Math.min(1, (now - started) / 650)
+			node.textContent = format(t === 1 ? value : Math.round(value * (1 - (1 - t) ** 3)))
+			if (t < 1) frame = requestAnimationFrame(step)
+		}
+		frame = requestAnimationFrame(step)
+		return () => {
+			cancelAnimationFrame(frame)
+			node.textContent = format(value)
+		}
+		// Runs for the first value only.
+	}, [])
+	return <span ref={ref}>{format(value)}</span>
+}
+
+/* ---------------------------------------------------------------- controls */
+
+export function Switch(props: {
+	checked: boolean
+	onChange: (value: boolean) => void
+	label: string
+	hint?: string
+	disabled?: boolean
+	/** Hide the text and keep it for screen readers (table rows). */
+	bare?: boolean
+}) {
+	return (
+		<label className={"site-toggle" + (props.bare ? " site-toggle-bare" : "")}>
+			<input
+				type="checkbox"
+				role="switch"
+				checked={props.checked}
+				disabled={props.disabled}
+				onChange={(event) => props.onChange(event.target.checked)}
+			/>
+			<span className="site-toggle-track" aria-hidden="true" />
+			<span className={props.bare ? "sr-only" : undefined}>
+				<strong>{props.label}</strong>
+				{props.hint ? <small>{props.hint}</small> : null}
+			</span>
+		</label>
+	)
+}
+
+export function Segmented<T extends string>(props: {
+	label: string
+	value: T
+	options: ReadonlyArray<readonly [T, string]>
+	onChange: (value: T) => void
+}) {
+	return (
+		<div className="segmented" role="group" aria-label={props.label}>
+			{props.options.map(([value, label]) => (
+				<button
+					key={value}
+					type="button"
+					className={props.value === value ? "active" : ""}
+					aria-pressed={props.value === value}
+					onClick={() => props.onChange(value)}
+				>
+					{label}
+				</button>
+			))}
+		</div>
+	)
+}
+
+/**
+ * An amount of quota, typed as dollars or as raw units. The parent always
+ * holds whole units, so switching the display never changes what is saved.
+ */
+export function AmountField(props: {
+	label: string
+	units: number | null
+	onChange: (units: number | null) => void
+	per: number
+	hint?: ReactNode
+	required?: boolean
+	disabled?: boolean
+	presets?: number[]
+	autoFocus?: boolean
+}) {
+	const id = useId()
+	const [mode, setMode] = useState<"usd" | "units">("usd")
+	const show = (units: number | null, as: "usd" | "units") =>
+		units === null ? "" : as === "units" ? String(units) : String(Number((units / props.per).toFixed(6)))
+	const [text, setText] = useState(() => show(props.units, "usd"))
+	const sent = useRef(props.units)
+	useEffect(() => {
+		// Only follow changes that came from outside this field.
+		if (props.units === sent.current) return
+		sent.current = props.units
+		setText(show(props.units, mode))
+	}, [props.units])
+	function update(value: string, as = mode) {
+		setText(value)
+		const number = Number(value)
+		const units = value.trim() === "" || !Number.isFinite(number) || number < 0 ? null : Math.round(as === "usd" ? number * props.per : number)
+		sent.current = units
+		props.onChange(units)
+	}
+	return (
+		<div className="field">
+			<label htmlFor={id}>{props.label}</label>
+			<div className="amount">
+				<span className="amount-sign" aria-hidden="true">{mode === "usd" ? "$" : "#"}</span>
+				<input
+					id={id}
+					type="number"
+					inputMode="decimal"
+					min={0}
+					step={mode === "usd" ? "any" : 1}
+					value={text}
+					required={props.required}
+					disabled={props.disabled}
+					autoFocus={props.autoFocus}
+					placeholder="0"
+					onChange={(event) => update(event.target.value)}
+				/>
+				<button
+					type="button"
+					className="amount-mode"
+					disabled={props.disabled}
+					onClick={() => {
+						const next = mode === "usd" ? "units" : "usd"
+						setMode(next)
+						setText(show(sent.current, next))
+					}}
+				>
+					{mode === "usd" ? "dollars" : "units"}
+				</button>
+			</div>
+			{props.presets ? (
+				<div className="amount-presets">
+					{props.presets.map((usd) => (
+						<button
+							key={usd}
+							type="button"
+							className="pref-choice"
+							disabled={props.disabled}
+							onClick={() => {
+								setMode("usd")
+								update(String(usd), "usd")
+							}}
+						>
+							${usd}
+						</button>
+					))}
+				</div>
+			) : null}
+			{props.hint ? <span className="hint">{props.hint}</span> : null}
+		</div>
+	)
+}
+
+/** First few names, then a count; the rest are in the tooltip. */
+export function Chips({ items, empty, max = 3 }: { items: string[]; empty: string; max?: number }) {
+	if (!items.length) return <span className="hint">{empty}</span>
+	const rest = items.slice(max)
+	return (
+		<span className="chips">
+			{items.slice(0, max).map((item) => <code className="chip" key={item}>{item}</code>)}
+			{rest.length ? <span className="chip chip-more" title={rest.join(", ")}>+{rest.length}</span> : null}
+		</span>
+	)
+}
+
+/* ------------------------------------------------------------------- table */
+
+export type Column<T> = {
+	key: string
+	label: string
+	render: (row: T) => ReactNode
+	num?: boolean
+	/** Drop the caption on phones, where the content explains itself. */
+	plain?: boolean
+}
+
+/**
+ * A table on wide screens and a stack of cards on phones, from one markup.
+ * Clicking a row opens it; the first cell also holds a real button, so the
+ * keyboard and screen readers get the same way in.
+ */
+export function DataTable<T>(props: {
+	label: string
+	columns: Array<Column<T>>
+	rows: T[]
+	rowKey: (row: T) => string
+	onOpen?: (row: T) => void
+	openLabel?: (row: T) => string
+	selected?: ReadonlySet<string>
+	onSelect?: (next: Set<string>) => void
+	selectable?: (row: T) => boolean
+	busy?: boolean
+}) {
+	const { selected, onSelect } = props
+	const can = props.rows.filter((row) => props.selectable?.(row) ?? true).map(props.rowKey)
+	const all = can.length > 0 && can.every((key) => selected?.has(key))
+	function toggle(keys: string[], on: boolean) {
+		const next = new Set(selected)
+		for (const key of keys) on ? next.add(key) : next.delete(key)
+		onSelect?.(next)
+	}
+	return (
+		<div className="data-wrap" role="region" tabIndex={0} aria-label={props.label} aria-busy={props.busy || undefined}>
+			<table className="data-table">
+				<thead>
+					<tr>
+						{onSelect ? (
+							<th className="pick">
+								<input type="checkbox" aria-label="Select every row on this page" checked={all} disabled={!can.length} onChange={(event) => toggle(can, event.target.checked)} />
+							</th>
+						) : null}
+						{props.columns.map((column) => (
+							<th key={column.key} className={column.num ? "num" : undefined}>{column.label || <span className="sr-only">Actions</span>}</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{props.rows.map((row, index) => {
+						const key = props.rowKey(row)
+						return (
+							<tr
+								key={key}
+								className={props.onOpen ? "openable" : undefined}
+								data-selected={selected?.has(key) || undefined}
+								style={{ ["--row" as string]: Math.min(index, 12) }}
+								onClick={props.onOpen ? (event) => {
+									if ((event.target as Element).closest("a,button,input,select,label")) return
+									if (window.getSelection()?.toString()) return
+									props.onOpen?.(row)
+								} : undefined}
+							>
+								{onSelect ? (
+									<td className="pick">
+										<input type="checkbox" aria-label={"Select " + (props.openLabel?.(row) ?? key)} checked={selected?.has(key) ?? false} disabled={!can.includes(key)} onChange={(event) => toggle([key], event.target.checked)} />
+									</td>
+								) : null}
+								{props.columns.map((column, position) => (
+									<td key={column.key} className={column.num ? "num" : undefined} data-label={column.plain || position === 0 ? undefined : column.label || undefined}>
+										{position === 0 && props.onOpen ? (
+											<button type="button" className="row-open" onClick={() => props.onOpen?.(row)} aria-label={props.openLabel ? "Open " + props.openLabel(row) : undefined}>
+												{column.render(row)}
+											</button>
+										) : column.render(row)}
+									</td>
+								))}
+							</tr>
+						)
+					})}
+				</tbody>
+			</table>
+		</div>
+	)
+}
+
+/** "51-100 of 230", with the buttons only when there is somewhere to go. */
+export function Pager(props: { page: number; size: number; total: number; loading: boolean; onPage: (page: number) => void; noun?: string }) {
+	const { page, size, total } = props
+	const from = total ? page * size + 1 : 0
+	const to = Math.min(total, (page + 1) * size)
+	return (
+		<div className="pagination">
+			<span className="hint">
+				{total > size ? `${formatNumber(from)}–${formatNumber(to)} of ` : ""}
+				{formatNumber(total)} {props.noun ?? "records"}
+			</span>
+			{total > size ? (
+				<div>
+					<button type="button" className="btn btn-small" disabled={page === 0 || props.loading} onClick={() => props.onPage(page - 1)}>
+						<ChevronLeft size={16} />
+						Previous
+					</button>
+					<button type="button" className="btn btn-small" disabled={to >= total || props.loading} onClick={() => props.onPage(page + 1)}>
+						Next
+						<ChevronRight size={16} />
+					</button>
+				</div>
+			) : null}
+		</div>
+	)
+}
+
+/* ------------------------------------------------------------------- chart */
+
+export type Day = { day: string; requests: number; errors: number; quota: number; tokens: number }
+
+const METRICS = [["requests", "Requests"], ["spend", "Spend"], ["tokens", "Tokens"]] as const
+type Metric = (typeof METRICS)[number][0]
+
+/** 0, a middle and a top value that are round numbers. */
+export function niceTop(max: number): number {
+	if (max <= 0) return 1
+	const power = 10 ** Math.floor(Math.log10(max))
+	for (const step of [1, 2, 2.5, 5, 10]) if (step * power >= max) return step * power
+	return 10 * power
+}
+
+/**
+ * One column per UTC day. Columns scale from the baseline with a transform,
+ * so the entrance animation and metric switches never cause layout.
+ */
+export function DayChart({ days, per }: { days: Day[]; per: number }) {
+	const [metric, setMetric] = useState<Metric>("requests")
+	const [active, setActive] = useState<number | null>(null)
+	const read = (day: Day) => (metric === "requests" ? day.requests : metric === "tokens" ? day.tokens : quotaToUsd(day.quota, per))
+	const text = (value: number) => (metric === "spend" ? formatUsd(value) : new Intl.NumberFormat("en-US", { notation: value >= 10_000 ? "compact" : "standard", maximumFractionDigits: 1 }).format(value))
+	const top = niceTop(Math.max(0, ...days.map(read)))
+	const short = (day: string) => new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })
+	const shown = active === null ? null : days[active]
+	const every = days.length > 16 ? 5 : days.length > 8 ? 3 : 1
+	return (
+		<div className="day-chart">
+			<div className="day-chart-head">
+				<Segmented label="Chart measure" value={metric} options={METRICS} onChange={setMetric} />
+				<p className="day-chart-read" aria-live="off">
+					{shown ? (
+						<>
+							<strong>{short(shown.day)}</strong> {formatNumber(shown.requests)} requests · {formatUsd(quotaToUsd(shown.quota, per))} · {formatNumber(shown.tokens)} tokens
+							{shown.errors ? ` · ${formatNumber(shown.errors)} failed` : ""}
+						</>
+					) : (
+						"Point at a day for details"
+					)}
+				</p>
+			</div>
+			<div className="day-chart-plot" aria-hidden="true" onPointerLeave={() => setActive(null)}>
+				<div className="day-chart-grid">
+					{[top, top / 2, 0].map((value) => <span key={value}><i>{text(value)}</i></span>)}
+				</div>
+				<div className="day-chart-bars">
+					{days.map((day, index) => (
+						<span
+							key={day.day}
+							className="day-chart-slot"
+							data-active={active === index || undefined}
+							onPointerEnter={() => setActive(index)}
+							onPointerDown={() => setActive(index)}
+						>
+							<span className="day-chart-bar" style={{ ["--size" as string]: (read(day) / top).toFixed(4), ["--i" as string]: index }} data-zero={read(day) === 0 || undefined} />
+							<i>{index % every === 0 ? Number(day.day.slice(8)) : ""}</i>
+						</span>
+					))}
+				</div>
+			</div>
+			<table className="sr-only">
+				<caption>Usage per UTC day</caption>
+				<thead><tr><th>Day</th><th>Requests</th><th>Failed</th><th>Spend</th><th>Tokens</th></tr></thead>
+				<tbody>{days.map((day) => <tr key={day.day}><td>{day.day}</td><td>{day.requests}</td><td>{day.errors}</td><td>{formatUsd(quotaToUsd(day.quota, per))}</td><td>{day.tokens}</td></tr>)}</tbody>
+			</table>
+		</div>
+	)
+}
+
+/** Ranked amounts with a bar behind each, for "who and what costs most". */
+export function RankList({ items, empty }: { items: Array<{ id: string; label: ReactNode; value: number; text: ReactNode; sub?: string; href?: string }>; empty: ReactNode }) {
+	const top = Math.max(...items.map((item) => item.value), 0)
+	if (!items.length) return <div className="rank-empty hint">{empty}</div>
+	return (
+		<ol className="rank-list">
+			{items.map((item) => (
+				<li key={item.id}>
+					<div>
+						<span className="rank-label">{item.label}</span>
+						<span className="rank-value">{item.text}</span>
+					</div>
+					<Bar value={item.value} total={top} />
+					{item.sub ? <span className="hint">{item.sub}</span> : null}
+				</li>
+			))}
+		</ol>
 	)
 }

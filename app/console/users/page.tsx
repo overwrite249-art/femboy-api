@@ -1,26 +1,41 @@
 "use client"
-import { useRef, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import type { FormEvent } from "react"
-import { KeyRound, Plus, ShieldCheck, Wallet } from "lucide-react"
+import Link from "next/link"
+import { KeyRound, Minus, Plus, Trash2, UserPlus, Wallet } from "lucide-react"
 import { Dialog, useConfirm, useToast } from "../../components/interface.tsx"
-import { matchesSearch } from "../../../lib/console/client-utils.ts"
-import { api } from "../api.ts"
-import { useSession } from "../session-context.tsx"
+import { tokenState } from "../../../lib/console/client-utils.ts"
+import { api, messageOf } from "../api.ts"
+import { useSession, useSessionRefresh } from "../session-context.tsx"
 import {
+	AmountField,
 	Callout,
+	DataTable,
 	Empty,
 	ErrorNote,
 	Loading,
+	Money,
 	PageHeader,
-	Pagination,
+	Pager,
 	Panel,
 	Pill,
 	RefreshButton,
 	SearchInput,
+	Segmented,
+	Switch,
+	formatDate,
+	formatDay,
 	formatNumber,
+	formatUsd,
+	httpTone,
+	quotaToUsd,
 	statusTone,
 	useApi,
+	useParam,
+	useSettled,
+	withQuery,
 } from "../ui.tsx"
+
 type User = {
 	_id: string
 	username: string
@@ -31,576 +46,439 @@ type User = {
 	group: string
 	quota: number
 	usedQuota: number
-	requestCount?: number
+	requestCount: number
+	rpmLimit?: number
+	tpmLimit?: number
+	createdAt?: string
+	lastLoginAt?: string
+	keys: number
 }
-const INITIAL = {
-	username: "",
-	displayName: "",
-	email: "",
-	role: "user",
-	group: "default",
-	quota: "",
-}
+const SIZE = 50
+const SORTS = [["newest", "Newest first"], ["used", "Biggest spenders"], ["lowest", "Lowest balance"], ["balance", "Highest balance"], ["seen", "Last signed in"], ["name", "Name"]] as const
+const BLANK = { username: "", displayName: "", email: "", role: "user", group: "default", quota: null as number | null, password: "" }
+
 export default function UsersPage() {
 	const session = useSession()
-	const [page, setPage] = useState(0)
-	const list = useApi<{ users: User[] }>(
-		`/api/admin/users?limit=51&skip=${page * 50}`,
-	)
+	const refreshSession = useSessionRefresh()
+	const root = session?.role === "root"
 	const confirm = useConfirm()
 	const notify = useToast()
-	const pending = useRef(false)
+	const [query, setQuery] = useParam("q")
+	const [sort, setSort] = useParam("sort", "newest")
+	const [open, setOpen] = useParam("open")
+	// Drop ?open= as well, or the same link would not open the panel twice.
+	const close = useCallback(() => {
+		setOpen("")
+		const url = new URL(window.location.href)
+		if (!url.searchParams.has("open")) return
+		url.searchParams.delete("open")
+		history.replaceState(null, "", url.pathname + url.search)
+	}, [setOpen])
+	const [role, setRole] = useState("all")
+	const [status, setStatus] = useState("all")
+	const [page, setPage] = useState(0)
+	const search = useSettled(query)
+	useEffect(() => setPage(0), [search, role, status, sort])
+	const list = useApi<{ users: User[]; total: number; quotaPerUnit: number }>(
+		withQuery("/api/admin/users", { limit: SIZE, skip: page * SIZE, q: search, role, status, sort }),
+	)
+	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+	useEffect(() => setPicked(new Set()), [search, role, status, sort, page])
+	const [bulk, setBulk] = useState<"credit" | "group" | null>(null)
+	const [bulkAmount, setBulkAmount] = useState<number | null>(null)
+	const [bulkGroup, setBulkGroup] = useState("")
+	const [creating, setCreating] = useState<typeof BLANK | null>(null)
+	const [formError, setFormError] = useState("")
 	const [error, setError] = useState("")
 	const [busy, setBusy] = useState(false)
-	const [query, setQuery] = useState("")
-	const [role, setRole] = useState("all")
-	const [creating, setCreating] = useState(false)
-	const [form, setForm] = useState(INITIAL)
-	const [balanceUser, setBalanceUser] = useState<User | null>(null)
-	const [balance, setBalance] = useState("")
-	const [balanceError, setBalanceError] = useState("")
-	const [passwordUser, setPasswordUser] = useState<User | null>(null)
-	const [password, setPassword] = useState("")
-	const [passwordConfirm, setPasswordConfirm] = useState("")
-	const [passwordError, setPasswordError] = useState("")
-	const roles = session?.role === "root" ? ["user", "admin", "root"] : ["user"]
-	const manageable = (user: User) =>
-		session?.role === "root" || user.role === "user"
-	async function run(action: () => Promise<unknown>) {
-		if (pending.current) return
-		pending.current = true
+	const per = list.data?.quotaPerUnit ?? 500_000
+	const rows = list.data?.users ?? []
+	const manageable = (user: User) => root || user.role === "user"
+	const filtered = Boolean(search || role !== "all" || status !== "all")
+
+	useEffect(() => {
+		const hash = () => {
+			if (window.location.hash !== "#create") return
+			setCreating(BLANK)
+			history.replaceState(null, "", window.location.pathname + window.location.search)
+		}
+		hash()
+		window.addEventListener("hashchange", hash)
+		return () => window.removeEventListener("hashchange", hash)
+	}, [])
+
+	async function run(action: () => Promise<unknown>, onError = setError) {
+		if (busy) return
 		setBusy(true)
-		setError("")
+		onError("")
 		try {
 			await action()
 			list.reload()
-			notify("Account changes saved.")
 		} catch (cause) {
-			setError(
-				cause instanceof Error ? cause.message : "The request was refused.",
-			)
+			onError(messageOf(cause))
 		} finally {
 			setBusy(false)
-			pending.current = false
 		}
 	}
 	function create(event: FormEvent) {
 		event.preventDefault()
+		if (!creating) return
 		void run(async () => {
-			await api.post("/api/admin/users", {
-				...form,
-				quota: Number(form.quota || 0),
-			})
-			setForm(INITIAL)
-			setCreating(false)
-		})
+			const { password, quota, ...rest } = creating
+			const { user } = await api.post<{ user: User }>("/api/admin/users", { ...rest, quota: quota ?? 0 })
+			if (password) await api.post(`/api/admin/users/${user._id}/password`, { password })
+			setCreating(null)
+			notify(`${user.username} added.`)
+			setOpen(user._id)
+		}, setFormError)
 	}
-	async function changeRole(user: User, value: string) {
-		if (
-			!(await confirm({
-				title: `Change ${user.username}’s role?`,
-				description: `This grants the ${value} role immediately. Admin and root accounts can manage sensitive gateway configuration. Only grant the access this person needs.`,
-				action: "Change role",
-				danger: value !== "user",
-			}))
-		)
-			return
-		void run(() => api.patch("/api/admin/users/" + user._id, { role: value }))
+	function applyBulk(action: string, extra: Record<string, unknown> = {}) {
+		void run(async () => {
+			const result = await api.post<{ done: number; failed: { message: string }[] }>("/api/admin/users/bulk", { ids: [...picked], action, ...extra })
+			setBulk(null)
+			setPicked(new Set())
+			notify(`${formatNumber(result.done)} ${result.done === 1 ? "account" : "accounts"} updated.`)
+			if (result.failed.length) setError(`${result.failed.length} not changed: ${[...new Set(result.failed.map((item) => item.message))].join("; ")}.`)
+		}, bulk ? setFormError : setError)
 	}
-	async function toggle(user: User) {
-		const next = user.status === "enabled" ? "disabled" : "enabled"
-		if (
-			!(await confirm({
-				title: `${next === "enabled" ? "Enable" : "Disable"} ${user.username}?`,
-				description:
-					next === "disabled"
-						? "This account’s console access and gateway tokens will stop working."
-						: "This account and its otherwise-valid tokens will be able to authenticate again.",
-				action: next === "enabled" ? "Enable account" : "Disable account",
-				danger: next === "disabled",
-			}))
-		)
-			return
-		void run(() => api.patch("/api/admin/users/" + user._id, { status: next }))
+	async function bulkDisable() {
+		if (await confirm({ title: `Turn off ${picked.size} ${picked.size === 1 ? "account" : "accounts"}?`, description: "Their console access and every key they own stop working until you turn them back on.", action: "Turn off", danger: true })) applyBulk("disable")
 	}
-	async function saveBalance(event: FormEvent) {
-		event.preventDefault()
-		if (pending.current || !balanceUser) return
-		pending.current = true
-		setBusy(true)
-		setBalanceError("")
-		try {
-			await api.patch("/api/admin/users/" + balanceUser._id, {
-				quota: Number(balance),
-				expectedQuota: balanceUser.quota,
-			})
-			setBalanceUser(null)
-			list.reload()
-			notify("Quota balance updated.")
-		} catch (cause) {
-			setBalanceError(
-				cause instanceof Error
-					? cause.message
-					: "The balance could not be saved.",
-			)
-			list.reload()
-		} finally {
-			pending.current = false
-			setBusy(false)
-		}
-	}
-	async function savePassword(event: FormEvent) {
-		event.preventDefault()
-		if (pending.current || !passwordUser) return
-		if (password.length < 10) {
-			setPasswordError("Use at least 10 characters.")
-			return
-		}
-		if (password !== passwordConfirm) {
-			setPasswordError("The two passwords do not match.")
-			return
-		}
-		const self = passwordUser._id === session?.id
-		pending.current = true
-		setBusy(true)
-		setPasswordError("")
-		try {
-			await api.post("/api/admin/users/" + passwordUser._id + "/password", { password })
-			setPasswordUser(null)
-			setPassword("")
-			setPasswordConfirm("")
-			if (self) {
-				// Our own session was just retired along with every other one.
-				window.location.assign("/login?redirect=%2Fconsole%2Fusers")
-				return
-			}
-			list.reload()
-			notify("Password set. Existing console sessions for that account were signed out.")
-		} catch (cause) {
-			setPasswordError(
-				cause instanceof Error ? cause.message : "The password could not be saved.",
-			)
-		} finally {
-			pending.current = false
-			setBusy(false)
-		}
-	}
-	const loaded = list.data?.users ?? []
-	const users = loaded
-		.slice(0, 50)
-		.filter(
-			(user) =>
-				matchesSearch(
-					query,
-					user.username,
-					user.displayName,
-					user.email,
-					user.group,
-				) &&
-				(role === "all" || user.role === role),
-		)
+
 	return (
 		<>
 			<PageHeader
-				eyebrow="Manage"
+				eyebrow="manage"
 				title="Users"
-				description="Set each account’s role, status and quota balance."
+				description="Everyone with an account here. Open a person to top them up, set limits or see what they have been doing."
 				actions={
 					<>
 						<RefreshButton onClick={list.reload} loading={list.loading} />
-						<button
-							className="btn btn-primary"
-							type="button"
-							onClick={() => setCreating(!creating)}
-						>
-							<Plus size={16} />
-							{creating ? "Close form" : "Add user"}
+						<button className="btn btn-primary" type="button" onClick={() => { setCreating(BLANK); setFormError("") }}>
+							<UserPlus size={16} />
+							Add user
 						</button>
 					</>
 				}
 			/>
 			<ErrorNote message={error || list.error} />
-			{creating ? (
-				<section className="section">
-					<Panel
-						title="Create an API account"
-						note="No console password is created"
-					>
-						<form className="form" onSubmit={create}>
-							{[
-								["username", "Username", "my-app"],
-								["displayName", "Display name (optional)", "My application"],
-								["email", "Email (optional)", ""],
-								["group", "Routing group", "default"],
-							].map(([name, label, placeholder]) => (
-								<div className="field" key={name}>
-									<label htmlFor={"user-" + name}>{label}</label>
-									<input
-										id={"user-" + name}
-										type={name === "email" ? "email" : "text"}
-										value={form[name as keyof typeof form]}
-										required={name === "username" || name === "group"}
-										maxLength={
-											name === "username" || name === "group" ? 64 : 200
-										}
-										placeholder={placeholder}
-										onChange={(event) =>
-											setForm((current) => ({
-												...current,
-												[name]: event.target.value,
-											}))
-										}
-									/>
-								</div>
-							))}
-							<div className="field">
-								<label htmlFor="user-role">Role</label>
-								<select
-									id="user-role"
-									value={form.role}
-									onChange={(event) =>
-										setForm((current) => ({
-											...current,
-											role: event.target.value,
-										}))
-									}
-								>
-									{roles.map((value) => (
-										<option key={value}>{value}</option>
-									))}
-								</select>
-							</div>
-							<div className="field">
-								<label htmlFor="user-quota">
-									Starting balance (quota units)
-								</label>
-								<input
-									id="user-quota"
-									type="number"
-									min={0}
-									step={1}
-									value={form.quota}
-									onChange={(event) =>
-										setForm((current) => ({
-											...current,
-											quota: event.target.value,
-										}))
-									}
-									placeholder="0"
-								/>
-								<span className="hint">
-									This is an internal credit allocation, not a payment.
-								</span>
-							</div>
-							<div className="form-foot">
-								<span className="hint">
-									No credentials will be sent by email.
-								</span>
-								<button
-									className="btn"
-									type="button"
-									disabled={busy}
-									onClick={() => {
-										setCreating(false)
-										setForm(INITIAL)
-									}}
-								>
-									Cancel
-								</button>
-								<button
-									className="btn btn-primary"
-									type="submit"
-									disabled={busy}
-								>
-									{busy ? "Creating…" : "Create user"}
-								</button>
-							</div>
-						</form>
-					</Panel>
-				</section>
-			) : null}
-			<section className="section">
-				<Panel title="Workspace users" note="Roles checked on every request">
-					<div className="toolbar">
-						<SearchInput
-							value={query}
-							onChange={setQuery}
-							placeholder="Search people on this page…"
-						/>
-						<span className="filter-control">
-							<select
-								aria-label="Filter user role"
-								value={role}
-								onChange={(event) => setRole(event.target.value)}
-							>
-								<option value="all">All roles</option>
-								<option value="user">User</option>
-								<option value="admin">Admin</option>
-								<option value="root">Root</option>
-							</select>
-						</span>
+			<Panel>
+				<div className="toolbar">
+					<SearchInput value={query} onChange={setQuery} placeholder="Name, username or email…" />
+					<span className="filter-control"><select aria-label="Filter by role" value={role} onChange={(event) => setRole(event.target.value)}><option value="all">Every role</option><option value="user">Users</option><option value="admin">Admins</option><option value="root">Root</option></select></span>
+					<span className="filter-control"><select aria-label="Filter by state" value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">On and off</option><option value="enabled">On</option><option value="disabled">Off</option><option value="deleted">Deleted</option></select></span>
+					<span className="filter-control"><select aria-label="Sort by" value={sort} onChange={(event) => setSort(event.target.value)}>{SORTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></span>
+				</div>
+				{picked.size ? (
+					<div className="bulk-bar" role="region" aria-label="Actions for the selected accounts">
+						<strong>{picked.size} selected</strong>
+						<button type="button" className="btn btn-small" disabled={busy} onClick={() => { setBulk("credit"); setBulkAmount(null); setFormError("") }}><Wallet size={15} />Add balance</button>
+						<button type="button" className="btn btn-small" disabled={busy} onClick={() => { setBulk("group"); setBulkGroup(""); setFormError("") }}>Change group</button>
+						<button type="button" className="btn btn-small" disabled={busy} onClick={() => applyBulk("enable")}>Turn on</button>
+						<button type="button" className="btn btn-small btn-danger" disabled={busy} onClick={bulkDisable}>Turn off</button>
+						<button type="button" className="link-button" onClick={() => setPicked(new Set())}>Clear</button>
 					</div>
-					{list.loading && !list.data ? (
-						<Loading />
-					) : !users.length ? (
-						<Empty>
-							<h3>No users in this view</h3>
-							<p>
-								Try another search, or create an application owner to issue
-								their first key.
-							</p>
-							<button
-								type="button"
-								className="btn btn-small"
-								onClick={() => {
-									setQuery("")
-									setRole("all")
-								}}
-							>
-								Clear filters
-							</button>
-						</Empty>
-					) : (
-						<div
-							className="table-wrap"
-							role="region"
-							tabIndex={0}
-							aria-label="Users table, scroll for more columns"
-						>
-							<table>
-								<thead>
-									<tr>
-										<th>Account</th>
-										<th>Role</th>
-										<th>Group</th>
-										<th className="num">Balance</th>
-										<th>Status</th>
-										<th>
-											<span className="sr-only">Actions</span>
-										</th>
-									</tr>
-								</thead>
-								<tbody>
-									{users.map((user) => (
-										<tr key={user._id}>
-											<td>
-												<strong>{user.displayName || user.username}</strong>
-												<div className="hint">
-													@{user.username}
-													{user._id === session?.id ? " · You" : ""}
-												</div>
-												{user.email ? (
-													<div className="hint">{user.email}</div>
-												) : null}
-											</td>
-											<td>
-												{session?.role === "root" &&
-												user._id !== session?.id ? (
-													<select
-														aria-label={"Role for " + user.username}
-														value={user.role}
-														onChange={(event) =>
-															changeRole(user, event.target.value)
-														}
-														disabled={busy}
-													>
-														{roles.map((value) => (
-															<option key={value}>{value}</option>
-														))}
-													</select>
-												) : (
-													<Pill tone="info">{user.role}</Pill>
-												)}
-											</td>
-											<td className="mono">{user.group}</td>
-											<td className="num">
-												{formatNumber(user.quota)}
-												<div className="hint">
-													{formatNumber(user.usedQuota)} used
-												</div>
-											</td>
-											<td>
-												<Pill tone={statusTone(user.status)} dot>
-													{user.status}
-												</Pill>
-											</td>
-											<td className="num">
-												<button
-													className="btn btn-small"
-													type="button"
-													disabled={busy || !manageable(user)}
-													onClick={() => {
-														setBalanceUser(user)
-														setBalance(String(user.quota))
-														setBalanceError("")
-													}}
-												>
-													<Wallet size={14} />
-													Balance
-												</button>
-												<button
-													className="btn btn-small"
-													type="button"
-													disabled={busy || !manageable(user) || user.status === "deleted"}
-													onClick={() => {
-														setPasswordUser(user)
-														setPassword("")
-														setPasswordConfirm("")
-														setPasswordError("")
-													}}
-												>
-													<KeyRound size={14} />
-													Password
-												</button>
-												{user._id !== session?.id ? (
-													<button
-														className="btn btn-small"
-														type="button"
-														disabled={busy || !manageable(user)}
-														onClick={() => toggle(user)}
-													>
-														{user.status === "enabled" ? "Disable" : "Enable"}
-													</button>
-												) : null}
-											</td>
-										</tr>
-									))}
-								</tbody>
-							</table>
-						</div>
-					)}
-					<Pagination
-						page={page}
-						hasMore={loaded.length > 50}
-						loading={list.loading}
-						count={users.length}
-						onPage={setPage}
+				) : null}
+				{!list.data ? (
+					list.loading ? <Loading rows={6} /> : null
+				) : rows.length ? (
+					<DataTable
+						label="Users"
+						rows={rows}
+						busy={list.loading}
+						rowKey={(user) => user._id}
+						openLabel={(user) => user.username}
+						onOpen={(user) => setOpen(user._id)}
+						selected={picked}
+						onSelect={setPicked}
+						selectable={(user) => manageable(user) && user._id !== session?.id && user.status !== "deleted"}
+						columns={[
+							{ key: "who", label: "Person", render: (user) => (
+								<span className="person">
+									<span className="avatar" aria-hidden="true">{[...(user.displayName || user.username)][0]?.toUpperCase()}</span>
+									<span><strong>{user.displayName || user.username}</strong><span className="hint">@{user.username}{user._id === session?.id ? ", you" : ""}</span></span>
+								</span>
+							) },
+							{ key: "role", label: "Role", render: (user) => <Pill tone={user.role === "user" ? "idle" : "info"}>{user.role}</Pill> },
+							{ key: "balance", label: "Balance", num: true, render: (user) => <span data-empty={user.quota <= 0 || undefined} className="balance"><Money quota={user.quota} per={per} /></span> },
+							{ key: "used", label: "Spent", num: true, render: (user) => <><Money quota={user.usedQuota} per={per} /><span className="hint">{formatNumber(user.requestCount)} requests</span></> },
+							{ key: "keys", label: "Keys", num: true, render: (user) => formatNumber(user.keys) },
+							{ key: "group", label: "Group", render: (user) => <code>{user.group}</code> },
+							{ key: "state", label: "State", render: (user) => <Pill tone={statusTone(user.status)} dot>{user.status === "enabled" ? "on" : user.status === "disabled" ? "off" : "deleted"}</Pill> },
+						]}
 					/>
-				</Panel>
-			</section>
-			<Callout tone="warn">
-				Accounts created here start without a console password. Use{" "}
-				<strong>Password</strong> to grant console sign-in, or issue an API key for
-				application access only. Setting a password signs out every existing
-				console session for that account. Root's password is the{" "}
-				<code>ROOT_PASSWORD</code> environment variable in Vercel when it is set.
-			</Callout>
-			<Dialog
-				open={Boolean(passwordUser)}
-				title={"Set password · " + (passwordUser?.username ?? "")}
-				onClose={() => {
-					if (!busy) setPasswordUser(null)
-				}}
-			>
-				<form onSubmit={savePassword}>
-					<div className="dialog-body">
-						<ErrorNote message={passwordError} />
-						<div className="field">
-							<label htmlFor="new-password">New password</label>
-							<input
-								id="new-password"
-								type="password"
-								autoComplete="new-password"
-								minLength={10}
-								maxLength={512}
-								required
-								value={password}
-								onChange={(event) => setPassword(event.target.value)}
-								disabled={busy}
-							/>
-							<span className="hint">At least 10 characters.</span>
+				) : (
+					<Empty spot="box" cat="grey">
+						<h3>Nobody matches</h3>
+						<p>{filtered ? "Try another search, role or state." : "Add the first person."}</p>
+						{filtered ? <button type="button" className="btn btn-small" onClick={() => { setQuery(""); setRole("all"); setStatus("all") }}>Clear filters</button> : null}
+					</Empty>
+				)}
+				{list.data ? <Pager page={page} size={SIZE} total={list.data.total} loading={list.loading} onPage={setPage} noun={list.data.total === 1 ? "person" : "people"} /> : null}
+			</Panel>
+
+			<UserSheet
+				key={open || "none"}
+				id={open}
+				per={per}
+				onClose={close}
+				onChanged={() => { list.reload(); if (open === session?.id) refreshSession() }}
+			/>
+
+			<Dialog open={Boolean(creating)} title="Add user" className="sheet" onClose={() => setCreating(null)}>
+				{creating ? (
+					<form onSubmit={create} autoComplete="off">
+						<div className="dialog-body">
+							<ErrorNote message={formError} />
+							<div className="form">
+								<div className="field">
+									<label htmlFor="new-username">Username</label>
+									<input id="new-username" required maxLength={64} value={creating.username} placeholder="olha" onChange={(event) => setCreating({ ...creating, username: event.target.value })} />
+								</div>
+								<div className="field">
+									<label htmlFor="new-display">Name shown</label>
+									<input id="new-display" maxLength={200} value={creating.displayName} placeholder="Same as username" onChange={(event) => setCreating({ ...creating, displayName: event.target.value })} />
+								</div>
+								<div className="field field-wide">
+									<label htmlFor="new-email">Email <span className="hint">(optional)</span></label>
+									<input id="new-email" type="email" maxLength={200} value={creating.email} onChange={(event) => setCreating({ ...creating, email: event.target.value })} />
+								</div>
+								<div className="field">
+									<label htmlFor="new-role">Role</label>
+									<select id="new-role" value={creating.role} onChange={(event) => setCreating({ ...creating, role: event.target.value })}>{(root ? ["user", "admin", "root"] : ["user"]).map((value) => <option key={value}>{value}</option>)}</select>
+								</div>
+								<div className="field">
+									<label htmlFor="new-group">Group</label>
+									<input id="new-group" required maxLength={64} value={creating.group} onChange={(event) => setCreating({ ...creating, group: event.target.value })} />
+								</div>
+							</div>
+							<AmountField label="Starting balance" per={per} units={creating.quota} onChange={(quota) => setCreating({ ...creating, quota })} presets={[1, 5, 10, 25]} />
+							<div className="field">
+								<label htmlFor="new-first-password">Password <span className="hint">(optional)</span></label>
+								<input id="new-first-password" type="password" autoComplete="new-password" minLength={10} maxLength={512} value={creating.password} onChange={(event) => setCreating({ ...creating, password: event.target.value })} />
+								<span className="hint">Leave empty for an app account that only uses keys. At least 10 characters otherwise.</span>
+							</div>
 						</div>
-						<div className="field">
-							<label htmlFor="confirm-password">Confirm password</label>
-							<input
-								id="confirm-password"
-								type="password"
-								autoComplete="new-password"
-								minLength={10}
-								maxLength={512}
-								required
-								value={passwordConfirm}
-								onChange={(event) => setPasswordConfirm(event.target.value)}
-								disabled={busy}
-							/>
+						<div className="dialog-actions">
+							<button type="button" className="btn" onClick={() => setCreating(null)}>Cancel</button>
+							<button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "Adding…" : "Add user"}</button>
 						</div>
-						<p className="privacy-note">
-							<ShieldCheck size={16} />
-							{passwordUser?._id === session?.id
-								? "This is your own account: you will be signed out and asked to sign in with the new password."
-								: "Every console session this account already has is signed out. Its API keys keep working."}
-						</p>
-					</div>
-					<div className="dialog-actions">
-						<button
-							className="btn"
-							type="button"
-							disabled={busy}
-							onClick={() => setPasswordUser(null)}
-						>
-							Cancel
-						</button>
-						<button className="btn btn-primary" type="submit" disabled={busy}>
-							{busy ? "Saving…" : "Set password"}
-						</button>
-					</div>
-				</form>
+					</form>
+				) : null}
 			</Dialog>
-			<Dialog
-				open={Boolean(balanceUser)}
-				title={"Set balance · " + (balanceUser?.username ?? "")}
-				onClose={() => {
-					if (!busy) setBalanceUser(null)
-				}}
-			>
-				<form onSubmit={saveBalance}>
-					<div className="dialog-body">
-						<ErrorNote message={balanceError} />
-						<div className="field">
-							<label htmlFor="balance-units">
-								New remaining balance (quota units)
-							</label>
-							<input
-								id="balance-units"
-								type="number"
-								min={0}
-								step={1}
-								required
-								value={balance}
-								onChange={(event) => setBalance(event.target.value)}
-								disabled={busy}
-							/>
-							<span className="hint">
-								Currently shown: {formatNumber(balanceUser?.quota)} units. This
-								sets the balance; it does not add to it or charge a payment
-								method.
-							</span>
+
+			<Dialog open={Boolean(bulk)} title={bulk === "group" ? "Change group" : "Add balance"} onClose={() => setBulk(null)}>
+				{bulk ? (
+					<form onSubmit={(event) => { event.preventDefault(); applyBulk(bulk, bulk === "credit" ? { amount: bulkAmount } : { group: bulkGroup }) }}>
+						<div className="dialog-body">
+							<ErrorNote message={formError} />
+							{bulk === "credit" ? (
+								<AmountField autoFocus label={`Add to each of ${picked.size} ${picked.size === 1 ? "account" : "accounts"}`} per={per} units={bulkAmount} onChange={setBulkAmount} presets={[1, 5, 10, 25]} hint={bulkAmount ? `${formatUsd(quotaToUsd(bulkAmount * picked.size, per))} in total.` : undefined} required />
+							) : (
+								<div className="field">
+									<label htmlFor="bulk-group">Group</label>
+									<input id="bulk-group" required maxLength={64} value={bulkGroup} onChange={(event) => setBulkGroup(event.target.value)} />
+									<span className="hint">Decides which channels they reach and what discount they get.</span>
+								</div>
+							)}
 						</div>
-						<p className="privacy-note">
-							<ShieldCheck size={16} />
-							If another request changes the balance, this edit is refused.
-							Close, refresh, and review the current amount before retrying.
-						</p>
-					</div>
-					<div className="dialog-actions">
-						<button
-							className="btn"
-							type="button"
-							disabled={busy}
-							onClick={() => setBalanceUser(null)}
-						>
-							Cancel
-						</button>
-						<button
-							className="btn btn-primary"
-							type="submit"
-							disabled={busy || Number(balance) === balanceUser?.quota}
-						>
-							{busy ? "Saving…" : "Set balance"}
-						</button>
-					</div>
-				</form>
+						<div className="dialog-actions">
+							<button type="button" className="btn" onClick={() => setBulk(null)}>Cancel</button>
+							<button type="submit" className="btn btn-primary" disabled={busy || (bulk === "credit" && !bulkAmount)}>Apply</button>
+						</div>
+					</form>
+				) : null}
 			</Dialog>
 		</>
+	)
+}
+
+type OwnedKey = { _id: string; name: string; masked: string; status: string; expiresAt?: string | null; usedQuota: number }
+type Row = { requestId: string; model: string; status: string; httpStatus: number; errorCode?: string; quota: number; createdAt: string }
+const TABS = [["balance", "Balance"], ["profile", "Profile"], ["access", "Access"], ["activity", "Activity"]] as const
+
+function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; onClose: () => void; onChanged: () => void }) {
+	const session = useSession()
+	const root = session?.role === "root"
+	const confirm = useConfirm()
+	const notify = useToast()
+	const [tab, setTab] = useState<(typeof TABS)[number][0]>("balance")
+	const [user, setUser] = useState<User | null>(null)
+	const [draft, setDraft] = useState({ displayName: "", email: "", group: "", role: "", rpm: "", tpm: "" })
+	const [amount, setAmount] = useState<number | null>(null)
+	const [note, setNote] = useState("")
+	const [password, setPassword] = useState("")
+	const [error, setError] = useState("")
+	const [busy, setBusy] = useState(false)
+	const keys = useApi<{ tokens: OwnedKey[] }>(id && tab === "access" ? `/api/admin/tokens?limit=50&userId=${id}` : null)
+	const usage = useApi<{ usage: Row[] }>(id && tab === "activity" ? `/api/admin/usage?limit=15&userId=${id}` : null)
+
+	const accept = useCallback((value: User) => {
+		setUser(value)
+		setDraft({ displayName: value.displayName ?? "", email: value.email ?? "", group: value.group, role: value.role, rpm: value.rpmLimit ? String(value.rpmLimit) : "", tpm: value.tpmLimit ? String(value.tpmLimit) : "" })
+	}, [])
+	useEffect(() => {
+		if (!id) return
+		const controller = new AbortController()
+		api.get<{ user: User }>("/api/admin/users/" + encodeURIComponent(id), controller.signal)
+			.then((body) => accept(body.user))
+			.catch((cause) => { if (!controller.signal.aborted) setError(messageOf(cause)) })
+		return () => controller.abort()
+	}, [id, accept])
+
+	const self = user?._id === session?.id
+	const allowed = Boolean(user && (root || user.role === "user"))
+	const locked = busy || !allowed || user?.status === "deleted"
+
+	async function run(action: () => Promise<{ user?: User } | void>, done: string) {
+		if (busy) return
+		setBusy(true)
+		setError("")
+		try {
+			const body = await action()
+			if (body?.user) accept(body.user)
+			onChanged()
+			if (done) notify(done)
+		} catch (cause) {
+			setError(messageOf(cause))
+		} finally {
+			setBusy(false)
+		}
+	}
+	function changeBalance(sign: 1 | -1) {
+		if (!amount || !user) return
+		void run(async () => {
+			const body = await api.post<{ user: User }>(`/api/admin/users/${user._id}/balance`, { delta: sign * amount, ...(note.trim() ? { note: note.trim().slice(0, 200) } : {}) })
+			setAmount(null)
+			setNote("")
+			return body
+		}, `${formatUsd(quotaToUsd(amount, per))} ${sign > 0 ? "added to" : "taken from"} ${user.username}.`)
+	}
+	async function saveProfile(event: FormEvent) {
+		event.preventDefault()
+		if (!user) return
+		if (draft.role !== user.role && !(await confirm({ title: `Make ${user.username} ${draft.role === "admin" ? "an" : "a"} ${draft.role}?`, description: draft.role === "user" ? "They lose access to every admin page right away." : draft.role === "root" ? "Root can do everything here, including removing you." : "Admins manage users, keys, channels, prices and codes.", action: "Change role", danger: draft.role !== "user" }))) return
+		void run(() => api.patch<{ user: User }>("/api/admin/users/" + user._id, {
+			displayName: draft.displayName,
+			email: draft.email,
+			group: draft.group,
+			rpmLimit: Number(draft.rpm || 0),
+			tpmLimit: Number(draft.tpm || 0),
+			...(draft.role !== user.role ? { role: draft.role } : {}),
+		}), "Saved.")
+	}
+	async function toggle(on: boolean) {
+		if (!user) return
+		if (!on && !(await confirm({ title: `Turn off ${user.username}?`, description: "Their console access and every key they own stop working until you turn the account back on.", action: "Turn off", danger: true }))) return
+		void run(() => api.patch<{ user: User }>("/api/admin/users/" + user._id, { status: on ? "enabled" : "disabled" }), `${user.username} is ${on ? "on" : "off"}.`)
+	}
+	async function setNewPassword(event: FormEvent) {
+		event.preventDefault()
+		if (!user) return
+		if (self && !(await confirm({ title: "Change your own password?", description: "You will be signed out and asked to sign in with the new one.", action: "Change it" }))) return
+		void run(async () => {
+			await api.post(`/api/admin/users/${user._id}/password`, { password })
+			setPassword("")
+			if (self) window.location.assign("/login?redirect=%2Fconsole%2Fusers")
+		}, "Password set. Their other sessions were signed out.")
+	}
+	async function remove() {
+		if (!user) return
+		if (!(await confirm({ title: `Delete ${user.username}?`, description: "They can no longer sign in and their keys stop working. Usage history stays, and you can bring the account back from the Deleted filter.", action: "Delete user", danger: true }))) return
+		void run(async () => {
+			await api.remove("/api/admin/users/" + user._id)
+			onClose()
+		}, `${user.username} deleted.`)
+	}
+
+	return (
+		<Dialog open={Boolean(id)} title={user ? user.displayName || user.username : "User"} className="sheet" onClose={onClose}>
+			{!user ? (
+				<div className="dialog-body">{error ? <ErrorNote message={error} /> : <Loading rows={5} />}</div>
+			) : (
+				<>
+					<div className="sheet-facts">
+						<Pill tone={user.role === "user" ? "idle" : "info"}>{user.role}</Pill>
+						<span className="hint">@{user.username} · joined {formatDay(user.createdAt)}{user.lastLoginAt ? ` · last signed in ${formatDate(user.lastLoginAt)}` : " · never signed in"}</span>
+						{!self && user.status !== "deleted" ? <Switch bare checked={user.status === "enabled"} disabled={busy || !allowed} onChange={toggle} label={`${user.username} is on`} /> : null}
+					</div>
+					<div className="sheet-tabs"><Segmented label="Section" value={tab} options={TABS} onChange={setTab} /></div>
+					<div className="dialog-body">
+						<ErrorNote message={error} />
+						{user.status === "deleted" ? (
+							<Callout tone="warn">
+								This account is deleted. <button type="button" className="link-button" disabled={busy || !allowed} onClick={() => toggle(true)}>Bring it back</button>
+							</Callout>
+						) : !allowed ? <Callout tone="info">Only root can change admin and root accounts.</Callout> : null}
+
+						{tab === "balance" ? (
+							<form onSubmit={(event) => { event.preventDefault(); changeBalance(1) }}>
+								<div className="balance-now">
+									<span>Balance</span>
+									<strong data-empty={user.quota <= 0 || undefined}>{formatUsd(quotaToUsd(user.quota, per))}</strong>
+									<small>{formatNumber(user.quota)} units · {formatUsd(quotaToUsd(user.usedQuota, per))} spent over {formatNumber(user.requestCount)} requests</small>
+								</div>
+								<AmountField label="Change by" per={per} units={amount} onChange={setAmount} disabled={locked} presets={[1, 5, 10, 25, 50]} />
+								<div className="field">
+									<label htmlFor="balance-note">Note for the audit trail <span className="hint">(optional)</span></label>
+									<input id="balance-note" value={note} maxLength={200} disabled={locked} placeholder="December top-up" onChange={(event) => setNote(event.target.value)} />
+								</div>
+								<div className="balance-actions">
+									<button type="submit" className="btn btn-primary" disabled={locked || !amount}><Plus size={16} />Add{amount ? " " + formatUsd(quotaToUsd(amount, per)) : ""}</button>
+									<button type="button" className="btn" disabled={locked || !amount || amount > user.quota} onClick={() => changeBalance(-1)}><Minus size={16} />Take away</button>
+								</div>
+							</form>
+						) : tab === "profile" ? (
+							<form onSubmit={saveProfile} id="user-profile">
+								<div className="form">
+									<div className="field"><label htmlFor="edit-name">Name shown</label><input id="edit-name" required maxLength={200} disabled={locked} value={draft.displayName} onChange={(event) => setDraft({ ...draft, displayName: event.target.value })} /></div>
+									<div className="field"><label htmlFor="edit-email">Email</label><input id="edit-email" type="email" maxLength={200} disabled={locked} value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} /></div>
+									<div className="field"><label htmlFor="edit-role">Role</label><select id="edit-role" disabled={locked || !root || self} value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value })}>{["user", "admin", "root"].map((value) => <option key={value}>{value}</option>)}</select>{self ? <span className="hint">You cannot change your own role.</span> : null}</div>
+									<div className="field"><label htmlFor="edit-group">Group</label><input id="edit-group" required maxLength={64} disabled={locked} value={draft.group} onChange={(event) => setDraft({ ...draft, group: event.target.value })} /></div>
+									<div className="field"><label htmlFor="edit-rpm">Requests per minute</label><input id="edit-rpm" type="number" min={0} step={1} disabled={locked} placeholder="Gateway default" value={draft.rpm} onChange={(event) => setDraft({ ...draft, rpm: event.target.value })} /></div>
+									<div className="field"><label htmlFor="edit-tpm">Tokens per minute</label><input id="edit-tpm" type="number" min={0} step={1} disabled={locked} placeholder="Gateway default" value={draft.tpm} onChange={(event) => setDraft({ ...draft, tpm: event.target.value })} /></div>
+								</div>
+								<div className="form-foot">
+									{!self && user.status !== "deleted" ? <button type="button" className="btn btn-danger push-left" disabled={locked} onClick={remove}><Trash2 size={16} />Delete user</button> : null}
+									<button type="submit" className="btn btn-primary" disabled={locked}>Save</button>
+								</div>
+							</form>
+						) : tab === "access" ? (
+							<>
+								<div className="section-head"><h3>Keys</h3><Link className="btn btn-small" href={`/console/tokens?owner=${user._id}#create`}><Plus size={15} />New key</Link></div>
+								{keys.loading && !keys.data ? <Loading rows={2} /> : keys.data?.tokens.length ? (
+									<ul className="mini-list">
+										{keys.data.tokens.map((key) => (
+											<li key={key._id}><KeyRound size={16} /><span><strong>{key.name}</strong><small className="mono">{key.masked}</small></span><Money quota={key.usedQuota} per={per} /><Pill tone={tokenState(key) === "expired" ? "warn" : statusTone(key.status)}>{tokenState(key) === "enabled" ? "on" : tokenState(key) === "disabled" ? "off" : "expired"}</Pill></li>
+										))}
+									</ul>
+								) : <p className="hint">No keys. They cannot call the API yet.</p>}
+								<form onSubmit={setNewPassword} className="password-form">
+									<div className="field">
+										<label htmlFor="set-password">Set a new console password</label>
+										<div className="inline-field">
+											<input id="set-password" type="password" autoComplete="new-password" minLength={10} maxLength={512} required disabled={locked} value={password} onChange={(event) => setPassword(event.target.value)} />
+											<button type="submit" className="btn" disabled={locked || password.length < 10}>Set</button>
+										</div>
+										<span className="hint">At least 10 characters. Signs them out everywhere; keys keep working.</span>
+									</div>
+								</form>
+							</>
+						) : (
+							usage.loading && !usage.data ? <Loading rows={5} /> : usage.data?.usage.length ? (
+								<>
+									<ul className="mini-list">
+										{usage.data.usage.map((row) => (
+											<li key={row.requestId}><Pill tone={httpTone(row.httpStatus)}>{row.httpStatus}</Pill><span><code>{row.model}</code><small>{row.errorCode?.replaceAll("_", " ") ?? formatDate(row.createdAt)}</small></span><Money quota={row.quota} per={per} /></li>
+										))}
+									</ul>
+									<Link className="subtle-link" href={"/console/usage?user=" + user._id}>All of their requests</Link>
+								</>
+							) : <p className="hint">No requests this month.</p>
+						)}
+					</div>
+				</>
+			)}
+		</Dialog>
 	)
 }

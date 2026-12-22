@@ -1769,3 +1769,39 @@ textarea:focus {
 		width: 104px;
 	}
 }
+
+/* --------------------------------------------------------- dialog and toast */
+
+.dialog:not(.sheet):not(.mobile-navigation)[open] { animation: pop-in 0.24s cubic-bezier(0.2, 1.2, 0.4, 1); }
+.dialog[open]::backdrop { animation: fade-in 0.2s ease-out; }
+.dialog { overscroll-behavior: contain; }
+.command-search input:focus-visible { outline: none; }
+
+@keyframes pop-in { from { opacity: 0; transform: translateY(14px) scale(0.96); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(18px) scale(0.96); } }
+
+.toast-region { display: grid; gap: 10px; }
+.toast { animation: toast-in 0.26s cubic-bezier(0.2, 1.2, 0.4, 1); }
+.toast[data-tone="bad"] { background: #b3172f; color: #fff; }
+.toast[data-tone="bad"] > svg { color: #ffd3da; }
+
+.btn:active:not(:disabled) { transform: translateY(1px); }
+
+.auth-ok {
+	padding: 12px 14px;
+	border-radius: 14px;
+	background: var(--green-soft);
+	color: var(--green);
+	font-size: 14px;
+	font-weight: 700;
+}
+
+@media (max-width: 760px) {
+	.toast-region { left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); max-width: none; }
+	/* iOS zooms the page when a focused field is smaller than this. */
+	input:not([type="checkbox"]):not([type="range"]),
+	.search-field input:not([type="checkbox"]):not([type="range"]),
+	select,
+	textarea { font-size: 16px; }
+}

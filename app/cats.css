@@ -1,22 +1,25 @@
 /*
- * Cats. See app/components/cats.tsx.
+ * Cats. See app/components/cats.tsx and cat-life.ts.
  *
- * Colours come from custom properties per coat (data-cat). Motion is CSS
- * only and stops for prefers-reduced-motion, data-motion="reduced" and
- * data-cats="calm"; data-cats="off" removes them entirely.
+ * Colours are custom properties per coat (data-cat). Nothing here loops:
+ * cat-life.ts sets data-act on one visible cat at a time and the matching
+ * gesture plays once. data-cats="off" removes them entirely.
  */
 
 .cat {
 	--cat-ink: #2a2550;
-	--cat-fur: #f7a24b;
-	--cat-belly: #ffe6c9;
-	--cat-patch: transparent;
-	--cat-ear: #ff9fb3;
-	--cat-blush: #ff8fa8;
+	--cat-fur: #ffab57;
+	--cat-belly: #fff0dc;
+	--cat-mark: #e07f2c;
+	--cat-patch: #f3b98a;
+	--cat-ear: #ffa3b5;
+	--cat-blush: #ff7f98;
+	--cat-eye: #2a2550;
+	--cat-collar: #e0245e;
 	position: relative;
 	display: inline-block;
 	width: var(--cat-size, 64px);
-	aspect-ratio: 80 / 64;
+	aspect-ratio: 120 / 100;
 	line-height: 0;
 	cursor: pointer;
 	pointer-events: auto;
@@ -24,201 +27,178 @@
 	user-select: none;
 }
 
-.cat[data-cat="lavender"] { --cat-fur: #c9b6f2; --cat-belly: #f4efff; }
-.cat[data-cat="cream"] { --cat-fur: #fff1de; --cat-belly: #ffffff; --cat-patch: #f3c79a; }
-.cat[data-cat="tuxedo"] { --cat-fur: #3d3762; --cat-belly: #fffaf4; --cat-ink: #17142f; --cat-ear: #f4a3b8; }
-.cat[data-cat="grey"] { --cat-fur: #b9b4cc; --cat-belly: #f1eef8; --cat-patch: #9893b3; }
-.cat[data-cat="calico"] { --cat-fur: #fff3e4; --cat-belly: #ffffff; --cat-patch: #f29a4a; }
+.cat[data-cat="lavender"] { --cat-fur: #cbb8f5; --cat-belly: #f7f2ff; --cat-mark: #9f86dd; --cat-collar: #ffd36b; }
+.cat[data-cat="cream"] { --cat-fur: #fff6e8; --cat-belly: #ffffff; --cat-patch: #e9b98d; --cat-mark: #e9b98d; --cat-collar: #8b6fe0; }
+.cat[data-cat="tuxedo"] { --cat-fur: #433c6c; --cat-belly: #fffaf4; --cat-mark: #2a2550; --cat-ink: #1d1940; --cat-ear: #f4a3b8; --cat-eye: #17142f; --cat-collar: #ff5a78; }
+.cat[data-cat="grey"] { --cat-fur: #bcb7d0; --cat-belly: #f3f0fa; --cat-mark: #8b86a8; --cat-collar: #ff5a78; }
+.cat[data-cat="calico"] { --cat-fur: #fffaf2; --cat-belly: #ffffff; --cat-patch: #f79c4b; --cat-mark: #57508a; --cat-collar: #4a8f6c; }
+
+/* The tuxedo's dark face needs light eyes with a dark pupil to read at all. */
+.cat[data-cat="tuxedo"] .cat-eye { stroke: #ffe49a; stroke-width: 2.2; }
 
 .cat-svg {
+	display: block;
 	width: 100%;
 	height: 100%;
 	overflow: visible;
-	filter: drop-shadow(0 3px 0 rgba(42, 37, 80, 0.12));
 }
 
-.cat-svg * {
-	vector-effect: non-scaling-stroke;
+.cat-svg path,
+.cat-svg ellipse,
+.cat-svg circle {
+	stroke-linecap: round;
+	stroke-linejoin: round;
 }
 
 .cat-fur {
 	fill: var(--cat-fur);
 	stroke: var(--cat-ink);
-	stroke-width: 2.4;
-	stroke-linejoin: round;
+	stroke-width: 3.6;
 }
 
-.cat-belly {
-	fill: var(--cat-belly);
+.cat-paw { stroke-width: 3; }
+.cat-belly { fill: var(--cat-belly); }
+.cat-patch { fill: var(--cat-patch); }
+.cat-patch-2 { fill: var(--cat-mark); }
+.cat-ear { fill: var(--cat-ear); }
+.cat-blush { fill: var(--cat-blush); opacity: 0.5; }
+.cat-eye { fill: var(--cat-eye); }
+.cat-shine { fill: #fff; }
+.cat-nose { fill: #f0557a; }
+.cat-shadow { fill: #2a2550; opacity: 0.13; }
+
+.cat-stripe {
+	fill: none;
+	stroke: var(--cat-mark);
+	stroke-width: 3.2;
 }
 
-.cat-patch {
-	fill: var(--cat-patch);
+.cat-thin,
+.cat-toes {
+	fill: none;
+	stroke: var(--cat-ink);
+	stroke-width: 2.3;
 }
 
-.cat-ear {
-	fill: var(--cat-ear);
+.cat-toes { stroke-width: 1.7; }
+
+.cat-whisker {
+	fill: none;
+	stroke: var(--cat-ink);
+	stroke-width: 1.5;
+	opacity: 0.45;
 }
 
-.cat-blush {
-	fill: var(--cat-blush);
-	opacity: 0.55;
-}
-
-.cat-eye {
-	fill: var(--cat-ink);
-	transform-box: fill-box;
-	transform-origin: center;
-}
-
-.cat-nose {
-	fill: #ff7b97;
-}
-
-.cat-line,
+.cat-tail path,
 .cat-limb,
-.cat-thin {
-	fill: none;
-	stroke: var(--cat-ink);
-	stroke-linecap: round;
-	stroke-linejoin: round;
-}
+.cat-limb-outline { fill: none; }
+.cat-tail-outline { stroke: var(--cat-ink); stroke-width: 13; }
+.cat-tail-fur { stroke: var(--cat-fur); stroke-width: 6.4; }
+.cat-tail-tip { stroke: var(--cat-mark); stroke-width: 6.4; }
+.cat[data-cat="tuxedo"] .cat-tail-tip,
+.cat[data-cat="lavender"] .cat-tail-tip { stroke: var(--cat-belly); }
 
-.cat-line { stroke-width: 2.4; }
-.cat-limb { stroke-width: 5; }
-.cat-thin { stroke-width: 1.4; }
-.cat-whisker { opacity: 0.55; }
+.cat-limb-outline { stroke: var(--cat-ink); stroke-width: 13; }
+.cat-limb { stroke: var(--cat-fur); stroke-width: 6.4; }
+.cat-limb-far { stroke: color-mix(in srgb, var(--cat-fur) 82%, var(--cat-ink)); }
 
-.cat-tail {
-	fill: none;
-	stroke-linecap: round;
-}
+.cat-collar-outline { fill: none; stroke: var(--cat-ink); stroke-width: 7.4; }
+.cat-collar { fill: none; stroke: var(--cat-collar); stroke-width: 3.6; }
+.cat-bell { fill: #ffd36b; stroke: var(--cat-ink); stroke-width: 2; }
+.cat-bell-slit { fill: none; stroke: var(--cat-ink); stroke-width: 1.4; }
 
-.cat-tail-outline {
-	stroke: var(--cat-ink);
-	stroke-width: 8.2;
-}
+/* ----------------------------------------------------------------- gestures */
 
-.cat-tail-fur {
-	stroke: var(--cat-fur);
-	stroke-width: 4;
-}
+.cat-svg g { transform-box: view-box; }
+.cat-head { transform-origin: 60px 62px; }
+.cat-eyes { transform-origin: 60px 44px; }
+.cat-ear-left { transform-box: fill-box; transform-origin: 60% 100%; }
+.cat-pose-sit .cat-tail { transform-origin: 76px 88px; }
+.cat-pose-loaf .cat-tail { transform-origin: 20px 89px; }
+.cat-breath { transform-origin: 57px 95px; }
 
-/* Only one pose is drawn for static cats; moving cats switch via routes. */
-.cat-moving .cat-pose-leap {
-	opacity: 0;
-}
+.cat[data-act="blink"] .cat-eyes { animation: cat-blink 0.24s ease-in-out; }
+.cat[data-act="ear"] .cat-ear-left { animation: cat-ear 0.5s ease-in-out; }
+.cat[data-act="look"] .cat-pupils { animation: cat-look 1.9s ease-in-out; }
+.cat[data-act="tilt"] .cat-head { animation: cat-tilt 1.7s cubic-bezier(0.3, 0.8, 0.4, 1); }
+.cat[data-act="tail"] .cat-tail { animation: cat-tail 1.5s ease-in-out; }
+.cat[data-act="breathe"] .cat-breath { animation: cat-breathe 2.6s ease-in-out; }
+.cat[data-act="dream"] .cat-zzz i { animation: cat-zzz 2.2s ease-out both; }
 
-/* ---------------------------------------------------------------- idle life */
+@keyframes cat-blink { 50% { transform: scaleY(0.08); } }
+@keyframes cat-ear { 25%, 75% { transform: rotate(-14deg); } 50% { transform: rotate(4deg); } }
+@keyframes cat-look { 15%, 42% { transform: translateX(-2.6px); } 58%, 85% { transform: translateX(2.6px); } }
+@keyframes cat-tilt { 25%, 75% { transform: rotate(-9deg); } }
+@keyframes cat-tail { 25% { transform: rotate(-9deg); } 55% { transform: rotate(7deg); } 80% { transform: rotate(-4deg); } }
+@keyframes cat-breathe { 50% { transform: scale(1.018, 1.05); } }
 
-.cat-pose-sit .cat-tail {
-	transform-origin: 25px 60px;
-	animation: cat-tail-wag 3.4s ease-in-out infinite;
-}
-
-.cat-pose-sit .cat-eye,
-.cat-pose-leap .cat-eye {
-	animation: cat-blink 5.2s infinite;
-}
-
-.cat-pose-sit .cat-head {
-	transform-origin: 44px 34px;
-	animation: cat-head-tilt 9s ease-in-out infinite;
-}
-
-.cat-pose-loaf {
-	transform-origin: 36px 61px;
-	animation: cat-breathe 3.6s ease-in-out infinite;
-}
-
-.cat-pose-loaf .cat-tail {
-	transform-origin: 34px 53px;
-	animation: cat-tail-twitch 7s ease-in-out infinite;
-}
-
-@keyframes cat-tail-wag {
-	0%, 100% { transform: rotate(0deg); }
-	30% { transform: rotate(-9deg); }
-	55% { transform: rotate(4deg); }
-}
-
-@keyframes cat-tail-twitch {
-	0%, 80%, 100% { transform: rotate(0deg); }
-	86% { transform: rotate(-12deg); }
-	92% { transform: rotate(3deg); }
-}
-
-@keyframes cat-blink {
-	0%, 92%, 100% { transform: scaleY(1); }
-	95% { transform: scaleY(0.1); }
-}
-
-@keyframes cat-head-tilt {
-	0%, 40%, 100% { transform: rotate(0deg); }
-	46%, 58% { transform: rotate(-9deg); }
-	64% { transform: rotate(0deg); }
-}
-
-@keyframes cat-breathe {
-	0%, 100% { transform: scale(1, 1); }
-	50% { transform: scale(1.02, 1.045); }
-}
-
-/* z's above a napping cat */
+/* z's above a napping cat: one parked, the rest only while it dreams */
 .cat-zzz {
 	position: absolute;
-	right: -2%;
-	top: -18%;
+	right: 4%;
+	top: 6%;
 	pointer-events: none;
-	font: 700 13px/1 var(--font-hand, cursive);
+	font: 700 15px/1 var(--font-hand, cursive);
 	color: var(--cat-ink);
 }
+
+:root[data-theme="dark"] .shell .cat-zzz,
+:root[data-theme="dark"] .auth .cat-zzz { color: #fff1f3; }
 
 .cat-zzz i {
 	position: absolute;
 	font-style: normal;
 	opacity: 0;
-	animation: cat-zzz 3.6s ease-out infinite;
 }
 
-.cat-zzz i:nth-child(2) { animation-delay: 1.2s; font-size: 15px; }
-.cat-zzz i:nth-child(3) { animation-delay: 2.4s; font-size: 18px; }
+.cat-zzz i:nth-child(1) { opacity: 0.75; transform: translate(2px, -6px) rotate(6deg); }
+.cat-zzz i:nth-child(2) { animation-delay: 0.4s !important; font-size: 18px; }
+.cat-zzz i:nth-child(3) { animation-delay: 0.8s !important; font-size: 21px; }
 
 @keyframes cat-zzz {
 	0% { opacity: 0; transform: translate(0, 0) rotate(-8deg); }
-	20% { opacity: 0.9; }
-	100% { opacity: 0; transform: translate(14px, -26px) rotate(10deg); }
+	25% { opacity: 0.9; }
+	100% { opacity: 0; transform: translate(16px, -30px) rotate(12deg); }
 }
 
-/* ------------------------------------------------------------ click reaction */
+/* ------------------------------------------------------------------ petting */
 
-.cat-boing .cat-svg {
-	animation: cat-boing 0.9s cubic-bezier(0.3, 0.7, 0.4, 1);
+.cat-joy { opacity: 0; }
+.cat-petted .cat-joy { opacity: 1; }
+.cat-petted .cat-pupils { opacity: 0; }
+.cat-petted .cat-blush { opacity: 0.85; }
+
+.cat-petted .cat-svg {
+	transform-origin: 50% 96%;
+	animation: cat-boing 0.8s cubic-bezier(0.3, 0.7, 0.4, 1);
 }
 
 @keyframes cat-boing {
-	0% { transform: none; }
 	14% { transform: scale(1.12, 0.82); }
-	42% { transform: translateY(-38%) scale(0.92, 1.1) rotate(-6deg); }
-	70% { transform: translateY(0) scale(1.1, 0.88); }
-	84% { transform: scale(0.97, 1.03); }
-	100% { transform: none; }
+	42% { transform: translateY(-30%) scale(0.93, 1.08) rotate(-5deg); }
+	68% { transform: scale(1.1, 0.88); }
+	84% { transform: scale(0.98, 1.03); }
+}
+
+.cat-reaction {
+	position: absolute;
+	inset: 0;
+	z-index: 6;
+	pointer-events: none;
 }
 
 .cat-says {
 	position: absolute;
 	left: 50%;
-	bottom: 104%;
-	z-index: 6;
-	padding: 5px 10px 6px;
+	bottom: 98%;
+	padding: 5px 11px 6px;
 	border: 2px solid #2a2550;
 	border-radius: 14px;
 	background: #fffaf4;
 	color: #2a2550;
-	font: 700 15px/1 var(--font-hand, cursive);
+	font: 700 16px/1 var(--font-hand, cursive);
 	white-space: nowrap;
 	transform: translateX(-50%);
-	pointer-events: none;
 	animation: cat-says 1.4s ease-out forwards;
 }
 
@@ -237,151 +217,125 @@
 }
 
 @keyframes cat-says {
-	0% { opacity: 0; transform: translate(-50%, 6px) scale(0.8); }
-	15% { opacity: 1; transform: translate(-50%, 0) scale(1.05); }
-	25% { transform: translate(-50%, 0) scale(1); }
+	0% { opacity: 0; transform: translate(-50%, 8px) scale(0.8); }
+	14% { opacity: 1; transform: translate(-50%, 0) scale(1.05); }
+	24% { transform: translate(-50%, 0) scale(1); }
 	80% { opacity: 1; }
 	100% { opacity: 0; transform: translate(-50%, -8px); }
 }
 
-/* ----------------------------------------------------------------- routes */
+.cat-heart {
+	position: absolute;
+	left: 42%;
+	top: 24%;
+	width: 15px;
+	fill: #ff5a78;
+	stroke: #2a2550;
+	stroke-width: 2.2;
+	opacity: 0;
+	animation: cat-heart 1.1s ease-out both;
+}
 
+.cat-heart:nth-of-type(1) { --x: -34px; --y: -26px; --r: -24deg; }
+.cat-heart:nth-of-type(2) { --x: 6px; --y: -14px; --r: 6deg; animation-delay: 0.12s; }
+.cat-heart:nth-of-type(3) { --x: 40px; --y: -24px; --r: 22deg; animation-delay: 0.05s; }
+
+@keyframes cat-heart {
+	0% { opacity: 0; transform: scale(0.3); }
+	25% { opacity: 1; }
+	100% { opacity: 0; transform: translate(var(--x), var(--y)) rotate(var(--r)) scale(1.1); }
+}
+
+/* ------------------------------------------------------------------ hopping */
+
+/* A zero-size anchor at the landing spot, so a hop near the edge can never
+   widen the page. cats.tsx sets `left` and animates the difference. */
 .cat-route {
 	position: absolute;
-	left: 0;
-	right: 0;
+	left: 12.5%;
 	z-index: 5;
+	width: 0;
 	height: 0;
+	visibility: hidden;
 	pointer-events: none;
 }
 
-.cat-track {
-	position: absolute;
-	left: 0;
-	bottom: 0;
-	width: 100%;
-	height: 0;
-}
+.cat-route[data-ready="true"] { visibility: visible; }
 
-.cat-hop {
+.cat-lift {
 	position: absolute;
-	left: 0;
-	bottom: 0;
-	transform-origin: 0 100%;
-}
-
-.cat-flip {
-	display: block;
-	margin-left: calc(var(--cat-size, 64px) / -2);
+	left: calc(var(--cat-size, 64px) / -2);
+	/* The drawing's feet are at 96% of its height. */
+	bottom: calc(var(--cat-size, 64px) * -0.034);
 	width: var(--cat-size, 64px);
 	line-height: 0;
+	transform-origin: 50% 96%;
 }
 
-.cat-route .cat {
-	display: block;
-	transform-origin: 50% 100%;
-}
-
-@keyframes cat-x-rail{0.000%{transform:translateX(12.5%)}13.675%{transform:translateX(12.5%)}16.667%{transform:translateX(37.5%)}30.342%{transform:translateX(37.5%)}33.333%{transform:translateX(62.5%)}47.009%{transform:translateX(62.5%)}50.000%{transform:translateX(87.5%)}63.675%{transform:translateX(87.5%)}66.667%{transform:translateX(62.5%)}80.342%{transform:translateX(62.5%)}83.333%{transform:translateX(37.5%)}97.009%{transform:translateX(37.5%)}100%{transform:translateX(12.5%)}}
-@keyframes cat-y-rail{0.000%{transform:none}12.991%{transform:none}13.504%{transform:scale(1.06,.88)}13.675%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}15.171%{transform:translateY(-46px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}16.667%{transform:scale(1.08,.86)}17.265%{transform:none}16.667%{transform:none}29.658%{transform:none}30.171%{transform:scale(1.06,.88)}30.342%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}31.838%{transform:translateY(-46px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}33.333%{transform:scale(1.08,.86)}33.932%{transform:none}33.333%{transform:none}46.325%{transform:none}46.838%{transform:scale(1.06,.88)}47.009%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}48.504%{transform:translateY(-46px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}50.000%{transform:scale(1.08,.86)}50.598%{transform:none}50.000%{transform:none}62.991%{transform:none}63.504%{transform:scale(1.06,.88)}63.675%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}65.171%{transform:translateY(-46px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}66.667%{transform:scale(1.08,.86)}67.265%{transform:none}66.667%{transform:none}79.658%{transform:none}80.171%{transform:scale(1.06,.88)}80.342%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}81.838%{transform:translateY(-46px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}83.333%{transform:scale(1.08,.86)}83.932%{transform:none}83.333%{transform:none}96.325%{transform:none}96.838%{transform:scale(1.06,.88)}97.009%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}98.504%{transform:translateY(-46px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}100.000%{transform:scale(1.08,.86)}100.000%{transform:none}}
-@keyframes cat-f-rail{0.000%{transform:scaleX(1)}16.667%{transform:scaleX(1)}33.333%{transform:scaleX(1)}50.000%{transform:scaleX(-1)}66.667%{transform:scaleX(-1)}83.333%{transform:scaleX(-1)}100%{transform:scaleX(-1)}}
-@keyframes cat-s-rail{0.000%{opacity:1}13.675%{opacity:1}13.761%{opacity:0}16.581%{opacity:0}16.667%{opacity:1}16.667%{opacity:1}30.342%{opacity:1}30.427%{opacity:0}33.248%{opacity:0}33.333%{opacity:1}33.333%{opacity:1}47.009%{opacity:1}47.094%{opacity:0}49.915%{opacity:0}50.000%{opacity:1}50.000%{opacity:1}63.675%{opacity:1}63.761%{opacity:0}66.581%{opacity:0}66.667%{opacity:1}66.667%{opacity:1}80.342%{opacity:1}80.427%{opacity:0}83.248%{opacity:0}83.333%{opacity:1}83.333%{opacity:1}97.009%{opacity:1}97.094%{opacity:0}99.915%{opacity:0}100.000%{opacity:1}}
-@keyframes cat-l-rail{0.000%{opacity:0}13.675%{opacity:0}13.761%{opacity:1}16.581%{opacity:1}16.667%{opacity:0}16.667%{opacity:0}30.342%{opacity:0}30.427%{opacity:1}33.248%{opacity:1}33.333%{opacity:0}33.333%{opacity:0}47.009%{opacity:0}47.094%{opacity:1}49.915%{opacity:1}50.000%{opacity:0}50.000%{opacity:0}63.675%{opacity:0}63.761%{opacity:1}66.581%{opacity:1}66.667%{opacity:0}66.667%{opacity:0}80.342%{opacity:0}80.427%{opacity:1}83.248%{opacity:1}83.333%{opacity:0}83.333%{opacity:0}97.009%{opacity:0}97.094%{opacity:1}99.915%{opacity:1}100.000%{opacity:0}}
-.cat-route-rail .cat-track{animation:cat-x-rail 23.400000000000002s linear infinite}
-.cat-route-rail .cat-hop{animation:cat-y-rail 23.400000000000002s linear infinite}
-.cat-route-rail .cat-flip{animation:cat-f-rail 23.400000000000002s step-end infinite}
-.cat-route-rail .cat-pose-sit{animation:cat-s-rail 23.400000000000002s step-end infinite}
-.cat-route-rail .cat-pose-leap{animation:cat-l-rail 23.400000000000002s step-end infinite}
-
-@keyframes cat-x-cards{0.000%{transform:translateX(12.5%)}14.286%{transform:translateX(12.5%)}16.667%{transform:translateX(37.5%)}30.952%{transform:translateX(37.5%)}33.333%{transform:translateX(62.5%)}47.619%{transform:translateX(62.5%)}50.000%{transform:translateX(87.5%)}64.286%{transform:translateX(87.5%)}66.667%{transform:translateX(62.5%)}80.952%{transform:translateX(62.5%)}83.333%{transform:translateX(37.5%)}97.619%{transform:translateX(37.5%)}100%{transform:translateX(12.5%)}}
-@keyframes cat-y-cards{0.000%{transform:none}13.778%{transform:none}14.159%{transform:scale(1.06,.88)}14.286%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}15.476%{transform:translateY(-40px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}16.667%{transform:scale(1.08,.86)}17.111%{transform:none}16.667%{transform:none}30.444%{transform:none}30.825%{transform:scale(1.06,.88)}30.952%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}32.143%{transform:translateY(-40px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}33.333%{transform:scale(1.08,.86)}33.778%{transform:none}33.333%{transform:none}47.111%{transform:none}47.492%{transform:scale(1.06,.88)}47.619%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}48.810%{transform:translateY(-40px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}50.000%{transform:scale(1.08,.86)}50.444%{transform:none}50.000%{transform:none}63.778%{transform:none}64.159%{transform:scale(1.06,.88)}64.286%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}65.476%{transform:translateY(-40px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}66.667%{transform:scale(1.08,.86)}67.111%{transform:none}66.667%{transform:none}80.444%{transform:none}80.825%{transform:scale(1.06,.88)}80.952%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}82.143%{transform:translateY(-40px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}83.333%{transform:scale(1.08,.86)}83.778%{transform:none}83.333%{transform:none}97.111%{transform:none}97.492%{transform:scale(1.06,.88)}97.619%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}98.810%{transform:translateY(-40px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}100.000%{transform:scale(1.08,.86)}100.000%{transform:none}}
-@keyframes cat-f-cards{0.000%{transform:scaleX(1)}16.667%{transform:scaleX(1)}33.333%{transform:scaleX(1)}50.000%{transform:scaleX(-1)}66.667%{transform:scaleX(-1)}83.333%{transform:scaleX(-1)}100%{transform:scaleX(-1)}}
-@keyframes cat-s-cards{0.000%{opacity:1}14.286%{opacity:1}14.349%{opacity:0}16.603%{opacity:0}16.667%{opacity:1}16.667%{opacity:1}30.952%{opacity:1}31.016%{opacity:0}33.270%{opacity:0}33.333%{opacity:1}33.333%{opacity:1}47.619%{opacity:1}47.683%{opacity:0}49.937%{opacity:0}50.000%{opacity:1}50.000%{opacity:1}64.286%{opacity:1}64.349%{opacity:0}66.603%{opacity:0}66.667%{opacity:1}66.667%{opacity:1}80.952%{opacity:1}81.016%{opacity:0}83.270%{opacity:0}83.333%{opacity:1}83.333%{opacity:1}97.619%{opacity:1}97.683%{opacity:0}99.937%{opacity:0}100.000%{opacity:1}}
-@keyframes cat-l-cards{0.000%{opacity:0}14.286%{opacity:0}14.349%{opacity:1}16.603%{opacity:1}16.667%{opacity:0}16.667%{opacity:0}30.952%{opacity:0}31.016%{opacity:1}33.270%{opacity:1}33.333%{opacity:0}33.333%{opacity:0}47.619%{opacity:0}47.683%{opacity:1}49.937%{opacity:1}50.000%{opacity:0}50.000%{opacity:0}64.286%{opacity:0}64.349%{opacity:1}66.603%{opacity:1}66.667%{opacity:0}66.667%{opacity:0}80.952%{opacity:0}81.016%{opacity:1}83.270%{opacity:1}83.333%{opacity:0}83.333%{opacity:0}97.619%{opacity:0}97.683%{opacity:1}99.937%{opacity:1}100.000%{opacity:0}}
-.cat-route-cards .cat-track{animation:cat-x-cards 31.5s linear infinite}
-.cat-route-cards .cat-hop{animation:cat-y-cards 31.5s linear infinite}
-.cat-route-cards .cat-flip{animation:cat-f-cards 31.5s step-end infinite}
-.cat-route-cards .cat-pose-sit{animation:cat-s-cards 31.5s step-end infinite}
-.cat-route-cards .cat-pose-leap{animation:cat-l-cards 31.5s step-end infinite}
-
-@keyframes cat-x-buttons{0.000%{transform:translateX(22%)}40.909%{transform:translateX(22%)}50.000%{transform:translateX(78%)}90.909%{transform:translateX(78%)}100%{transform:translateX(22%)}}
-@keyframes cat-y-buttons{0.000%{transform:none}39.091%{transform:none}40.455%{transform:scale(1.06,.88)}40.909%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}45.455%{transform:translateY(-54px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}50.000%{transform:scale(1.08,.86)}51.591%{transform:none}50.000%{transform:none}89.091%{transform:none}90.455%{transform:scale(1.06,.88)}90.909%{transform:scale(1,1);animation-timing-function:cubic-bezier(.2,.7,.4,1)}95.455%{transform:translateY(-54px) scale(.96,1.05);animation-timing-function:cubic-bezier(.6,0,.8,.3)}100.000%{transform:scale(1.08,.86)}100.000%{transform:none}}
-@keyframes cat-f-buttons{0.000%{transform:scaleX(1)}50.000%{transform:scaleX(-1)}100%{transform:scaleX(-1)}}
-@keyframes cat-s-buttons{0.000%{opacity:1}40.909%{opacity:1}41.136%{opacity:0}49.773%{opacity:0}50.000%{opacity:1}50.000%{opacity:1}90.909%{opacity:1}91.136%{opacity:0}99.773%{opacity:0}100.000%{opacity:1}}
-@keyframes cat-l-buttons{0.000%{opacity:0}40.909%{opacity:0}41.136%{opacity:1}49.773%{opacity:1}50.000%{opacity:0}50.000%{opacity:0}90.909%{opacity:0}91.136%{opacity:1}99.773%{opacity:1}100.000%{opacity:0}}
-.cat-route-buttons .cat-track{animation:cat-x-buttons 8.8s linear infinite}
-.cat-route-buttons .cat-hop{animation:cat-y-buttons 8.8s linear infinite}
-.cat-route-buttons .cat-flip{animation:cat-f-buttons 8.8s step-end infinite}
-.cat-route-buttons .cat-pose-sit{animation:cat-s-buttons 8.8s step-end infinite}
-.cat-route-buttons .cat-pose-leap{animation:cat-l-buttons 8.8s step-end infinite}
-
-.cat-route .cat-track,
-.cat-route .cat-hop,
-.cat-route .cat-flip,
-.cat-route .cat-pose-sit,
-.cat-route .cat-pose-leap {
-	animation-delay: var(--cat-delay, 0s);
-}
+.cat-lift .cat { display: block; }
+.cat-moving[data-facing="left"] .cat-svg { scale: -1 1; }
+.cat-moving .cat-pose-leap { display: none; }
+.cat-moving[data-pose="leap"] .cat-pose-leap { display: inline; }
+.cat-moving[data-pose="leap"] .cat-pose-sit { display: none; }
 
 /* ------------------------------------------------------------------ peeking */
 
-.cat-peek {
+.cat-ledge {
 	position: absolute;
 	z-index: 4;
 	overflow: hidden;
 	width: var(--cat-size, 64px);
-	height: calc(var(--cat-size, 64px) * 0.62);
+	height: calc(var(--cat-size, 64px) * 0.68);
 	pointer-events: none;
 }
 
-.cat-peeker {
+.cat-ledge .cat {
 	position: absolute;
 	left: 0;
 	top: 0;
-	transform: translateY(100%);
-	animation: cat-peek 11s ease-in-out infinite;
+	transform: translateY(6%);
 }
 
+.cat-peeker[data-act="peek"] { animation: cat-peek 5.2s ease-in-out; }
+
 @keyframes cat-peek {
-	0%, 18%, 100% { transform: translateY(100%); }
-	26%, 34% { transform: translateY(8%); }
-	38% { transform: translateY(14%); }
-	42%, 60% { transform: translateY(6%); }
-	70% { transform: translateY(100%); }
+	12%, 48% { transform: translateY(100%); }
+	62% { transform: translateY(-1%); }
+	70% { transform: translateY(8%); }
 }
 
 /* ---------------------------------------------------------------- placement */
 
 /* Landing hero: on top of the hang tag. */
 .cat-on-tag {
-	--cat-size: 100px;
+	--cat-size: 108px;
 	position: absolute;
-	top: -74px;
-	right: 18px;
+	top: -84px;
+	right: 10px;
 	z-index: 5;
-	transform: rotate(-5deg);
+	transform: rotate(-3deg);
 }
 
 /* Landing routing demo: on the clothes rail (rail bar top is 26px). */
 .cat-on-rail {
-	--cat-size: 88px;
+	--cat-size: 84px;
 	top: 27px;
 }
 
 /* Landing closing CTA: hopping over the two buttons. */
 .cat-on-buttons {
-	--cat-size: 84px;
+	--cat-size: 88px;
 	top: 1px;
 }
 
 /* Room above the buttons so the cat is not sitting on the headline. */
-:has(> .cat-on-buttons) {
-	margin-top: 92px !important;
+:root:not([data-cats="off"]) :has(> .cat-on-buttons) {
+	margin-top: 96px !important;
 }
 
 /* Footer: a tuxedo peeking over the top edge. */
 .cat-peek-footer {
-	--cat-size: 104px;
+	--cat-size: 124px;
 	bottom: 0;
 	right: 12%;
 }
@@ -391,49 +345,32 @@
 	--cat-size: 124px;
 	position: absolute;
 	left: 50%;
-	bottom: 4%;
+	bottom: 1.5%;
 	z-index: 2;
-	margin-left: -150px;
+	margin-left: -164px;
 }
 
 /* Console overview: hopping along the stat cards. */
 .cat-on-cards {
-	--cat-size: 78px;
-	top: 1px;
+	--cat-size: 62px;
+	top: 2px;
 }
 
-/* Console sidebar: a nap on the reference card. */
+/* Console sidebar: a nap on the account card. */
 .cat-on-sidebar {
-	--cat-size: 74px;
+	--cat-size: 66px;
 	position: absolute;
-	right: 4px;
-	top: -47px;
+	right: 14px;
+	bottom: calc(100% - 3px);
 	z-index: 3;
 }
 
-/* Empty states: a kitten keeping the hanger company. */
-.cat-in-empty {
-	--cat-size: 80px;
-	position: absolute;
-	left: calc(50% + 30px);
-	top: 52px;
-}
-
-/* Give the overview's hopping cat headroom above the stat cards. */
-.cards:has(> .cat-on-cards) {
-	margin-top: 34px;
-}
-
-.empty {
-	position: relative;
-}
-
-/* Settings: sitting on the Appearance panel, judging your choices. */
+/* Settings: sitting on a panel, judging your choices. */
 .cat-on-settings {
-	--cat-size: 92px;
+	--cat-size: 86px;
 	position: absolute;
 	right: 170px;
-	top: -70px;
+	top: -69px;
 	z-index: 3;
 }
 
@@ -441,36 +378,8 @@
 
 :root[data-cats="off"] .cat,
 :root[data-cats="off"] .cat-route,
-:root[data-cats="off"] .cat-peek {
+:root[data-cats="off"] .cat-ledge {
 	display: none !important;
-}
-
-:root[data-cats="calm"] .cat-route *,
-:root[data-cats="calm"] .cat *,
-:root[data-motion="reduced"] .cat-route *,
-:root[data-motion="reduced"] .cat * {
-	animation: none !important;
-}
-
-:root[data-cats="calm"] .cat-moving .cat-pose-leap,
-:root[data-motion="reduced"] .cat-moving .cat-pose-leap {
-	opacity: 0 !important;
-}
-
-:root[data-cats="calm"] .cat-peeker,
-:root[data-motion="reduced"] .cat-peeker {
-	animation: none !important;
-	transform: translateY(8%);
-}
-
-:root[data-cats="calm"] .cat-route .cat-track,
-:root[data-motion="reduced"] .cat-route .cat-track {
-	transform: translateX(87.5%);
-}
-
-:root[data-cats="calm"] .cat-route-buttons .cat-track,
-:root[data-motion="reduced"] .cat-route-buttons .cat-track {
-	transform: translateX(78%);
 }
 
 /* A lot of cats is fun; a lot of cats on a phone is clutter. */
@@ -479,24 +388,15 @@
 	.cat-peek-footer {
 		display: none;
 	}
+	:root:not([data-cats="off"]) :has(> .cat-on-buttons) {
+		margin-top: 32px !important;
+	}
 	.cat-on-rail {
-		--cat-size: 42px;
+		--cat-size: 52px;
 	}
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.cat-route *,
-	.cat * {
-		animation: none !important;
-	}
-	.cat-moving .cat-pose-leap {
-		opacity: 0 !important;
-	}
-	.cat-route .cat-track {
-		transform: translateX(87.5%);
-	}
-	.cat-peeker {
-		animation: none !important;
-		transform: translateY(8%);
+	.cat-on-settings {
+		--cat-size: 66px;
+		right: 24px;
+		top: -53px;
 	}
 }

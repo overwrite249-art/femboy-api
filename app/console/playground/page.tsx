@@ -1,436 +1,210 @@
 "use client"
 import { useEffect, useRef, useState } from "react"
-import type { FormEvent } from "react"
-import {
-	ArrowRight,
-	CircleStop,
-	Code2,
-	Eraser,
-	KeyRound,
-	Play,
-	ShieldCheck,
-	Sparkles,
-} from "lucide-react"
+import type { FormEvent, KeyboardEvent } from "react"
 import Link from "next/link"
-import { CopyButton, useConfirm } from "../../components/interface.tsx"
+import { ArrowUp, CircleStop, Code2, Eraser, KeyRound, ShieldCheck, SlidersHorizontal } from "lucide-react"
+import { CopyButton } from "../../components/interface.tsx"
+import { Cat } from "../../components/cats.tsx"
 import { curlExample } from "../../../lib/console/client-utils.ts"
-import {
-	readBoundedResponse,
-	responseMessage,
-} from "../../../lib/console/playground.ts"
+import { readBoundedResponse, readChatStream, responseMessage } from "../../../lib/console/playground.ts"
 import { useOrigin } from "../quickstart.tsx"
-import {
-	Callout,
-	Empty,
-	ErrorNote,
-	PageHeader,
-	Panel,
-	Pill,
-	formatNumber,
-	httpTone,
-} from "../ui.tsx"
+import { Empty, ErrorNote, PageHeader, Panel, Pill, formatNumber, useApi } from "../ui.tsx"
 
-type Result = {
-	status: number
-	elapsed: number
-	text: string
-	message: string
-	tokens?: number
-}
+type Turn = { role: "user" | "assistant"; content: string; note?: string; failed?: boolean }
+const STARTERS = ["Explain how an API gateway works in three short sentences.", "Write a Python function that checks for palindromes.", "Suggest five names for a sleepy grey cat."]
+const TIMEOUT_MS = 120_000
+
 export default function PlaygroundPage() {
-	const [model, setModel] = useState("")
 	const [key, setKey] = useState("")
-	const [prompt, setPrompt] = useState("")
+	const [model, setModel] = useState("")
 	const [system, setSystem] = useState("")
-	const [limit, setLimit] = useState(128)
-	const [temperature, setTemperature] = useState(0.7)
+	const [limit, setLimit] = useState("512")
+	const [temperature, setTemperature] = useState("")
+	const [draft, setDraft] = useState("")
+	const [turns, setTurns] = useState<Turn[]>([])
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState("")
-	const [result, setResult] = useState<Result | null>(null)
-	const [tab, setTab] = useState("Message")
-	const [example, setExample] = useState(false)
-	const controller = useRef<AbortController | null>(null)
-	const mounted = useRef(true)
-	const confirming = useRef(false)
-	const confirm = useConfirm()
+	const [code, setCode] = useState(false)
+	const account = useApi<{ models: string[] }>("/api/admin/me")
 	const origin = useOrigin()
+	const controller = useRef<AbortController | null>(null)
+	const log = useRef<HTMLDivElement>(null)
+	useEffect(() => () => controller.current?.abort(), [])
 	useEffect(() => {
-		mounted.current = true
-		return () => {
-			mounted.current = false
-			controller.current?.abort()
-		}
-	}, [])
-	const body = {
+		// Follow the answer, unless the reader has scrolled up to read.
+		const box = log.current
+		if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight
+	}, [turns])
+
+	const build = (messages: Turn[]) => ({
 		model: model.trim() || "YOUR_MODEL",
 		messages: [
 			...(system.trim() ? [{ role: "system", content: system.trim() }] : []),
-			{ role: "user", content: prompt.trim() || "Hello!" },
+			// A question that failed is left out together with its error.
+			...messages.filter((turn, index) => turn.content && !turn.failed && !messages[index + 1]?.failed).map(({ role, content }) => ({ role, content })),
 		],
-		max_tokens: limit,
-		temperature,
-		stream: false,
-	}
-	async function submit(event: FormEvent) {
-		event.preventDefault()
-		if (busy || confirming.current) return
-		confirming.current = true
-		const approved = await confirm({
-			title: "Send a model request?",
-			description:
-				"This calls a real provider through your gateway and can consume your user and token quota. Stop only stops waiting; the provider may still finish and charge for the request.",
-			action: "Send request",
-		})
-		confirming.current = false
-		if (!approved || !mounted.current) return
-		setBusy(true)
+		max_tokens: Math.min(4096, Math.max(1, Number(limit) || 512)),
+		...(temperature === "" ? {} : { temperature: Number(temperature) }),
+	})
+
+	async function send(text: string) {
+		const content = text.trim()
+		if (busy || !content) return
+		if (!key.trim() || !model.trim()) {
+			setError(!key.trim() ? "Paste a gateway key first." : "Choose a model first.")
+			document.getElementById(!key.trim() ? "play-key" : "play-model")?.focus()
+			return
+		}
+		const history: Turn[] = [...turns, { role: "user", content }]
+		setDraft("")
 		setError("")
-		setResult(null)
-		setExample(false)
+		setCode(false)
+		setTurns([...history, { role: "assistant", content: "" }])
+		setBusy(true)
 		const abort = new AbortController()
 		controller.current = abort
+		const timer = setTimeout(() => abort.abort(), TIMEOUT_MS)
 		const started = performance.now()
-		const timer = setTimeout(() => abort.abort(), 60_000)
+		let answer = "", tokens: number | undefined
+		const show = (patch: Partial<Turn>) => setTurns([...history, { role: "assistant", content: answer, ...patch }])
+		const took = () => `${((performance.now() - started) / 1000).toFixed(1)} s${tokens ? `, ${formatNumber(tokens)} tokens` : ""}`
 		try {
 			const response = await fetch("/v1/chat/completions", {
 				method: "POST",
-				headers: {
-					"content-type": "application/json",
-					authorization: "Bearer " + key.trim(),
-				},
+				headers: { "content-type": "application/json", authorization: "Bearer " + key.trim() },
 				credentials: "omit",
 				redirect: "error",
 				cache: "no-store",
 				signal: abort.signal,
-				body: JSON.stringify(body),
+				body: JSON.stringify({ ...build(history), stream: true, stream_options: { include_usage: true } }),
 			})
-			const text = await readBoundedResponse(response)
-			let parsed: unknown = null
-			try {
-				parsed = JSON.parse(text)
-			} catch {
-				/* Non-JSON errors are shown as plain text, never HTML. */
-			}
-			const usage = (parsed as { usage?: { total_tokens?: unknown } } | null)
-				?.usage?.total_tokens
-			if (mounted.current)
-				setResult({
-					status: response.status,
-					elapsed: Math.round(performance.now() - started),
-					text: parsed ? JSON.stringify(parsed, null, 2) : text,
-					message: parsed ? responseMessage(parsed) : text,
-					tokens: typeof usage === "number" ? usage : undefined,
+			if (response.ok && response.headers.get("content-type")?.includes("event-stream")) {
+				let frame = 0
+				await readChatStream(response, (chunk) => {
+					answer += chunk.text
+					tokens = chunk.tokens ?? tokens
+					// At most one render per frame, however fast the pieces arrive.
+					if (!frame) frame = requestAnimationFrame(() => { frame = 0; show({}) })
 				})
+				cancelAnimationFrame(frame)
+				show(answer ? { note: took() } : { content: "The model returned an empty answer.", failed: true, note: took() })
+			} else {
+				const text = await readBoundedResponse(response)
+				let parsed: unknown = null
+				try {
+					parsed = JSON.parse(text)
+				} catch {
+					/* Shown as plain text, never as HTML. */
+				}
+				answer = parsed ? responseMessage(parsed) : text || "Empty response."
+				show({ failed: !response.ok, note: `HTTP ${response.status}, ${took()}` })
+			}
 		} catch (cause) {
-			if (mounted.current)
-				setError(
-					abort.signal.aborted
-						? "Stopped waiting (or reached the 60-second limit). The provider may still complete the request; check usage before retrying."
-						: cause instanceof Error && cause.message.includes("display limit")
-							? cause.message
-							: "The request could not be completed. Check your connection and gateway configuration.",
-				)
+			const stopped = abort.signal.aborted
+			if (stopped && answer) show({ note: "Stopped" })
+			else {
+				answer = stopped ? "Stopped before anything arrived. The provider may still have charged for it." : cause instanceof Error && !/fetch|network/i.test(cause.message) ? cause.message : "The request could not be completed. Check your connection."
+				show({ failed: true })
+			}
 		} finally {
 			clearTimeout(timer)
-			if (mounted.current) setBusy(false)
 			controller.current = null
+			setBusy(false)
 		}
 	}
-	function reset() {
-		setKey("")
-		setPrompt("")
-		setSystem("")
-		setModel("")
-		setLimit(128)
-		setTemperature(0.7)
-		setResult(null)
-		setError("")
-		setExample(false)
+	function onKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+		if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return
+		event.preventDefault()
+		void send(draft)
 	}
+	const sample = curlExample(origin, { ...build([...turns.filter((turn) => turn.role === "user").slice(-1), ...(turns.length ? [] : [{ role: "user" as const, content: draft || "Hello!" }])]), stream: false })
+
 	return (
 		<>
 			<PageHeader
-				eyebrow="Workspace"
+				eyebrow="workspace"
 				title="Playground"
-				description="Try a model, inspect its response, and take the working request into your code."
-				actions={
-					<Link href="/console/docs" className="btn">
-						<Code2 size={16} />
-						API reference
-						<ArrowRight size={15} />
-					</Link>
-				}
+				description="Talk to a model through the gateway. These are real requests and spend the key owner's balance."
+				actions={<Link href="/console/docs" className="btn"><Code2 size={16} />Code examples</Link>}
 			/>
-			<div className="playground-grid section">
-				<Panel title="Compose a request" note="OpenAI compatible">
-					<form
-						className="playground-form"
-						onSubmit={submit}
-						autoComplete="off"
-					>
+			<div className="play-grid">
+				<Panel title="Setup">
+					<div className="play-setup">
 						<div className="field">
-							<label htmlFor="play-key">Gateway API key</label>
-							<input
-								id="play-key"
-								type="password"
-								autoComplete="off"
-								spellCheck={false}
-								value={key}
-								onChange={(event) => setKey(event.target.value)}
-								placeholder="sk-…"
-								required
-								maxLength={512}
-								disabled={busy}
-							/>
-							<span className="hint">
-								<KeyRound size={12} /> A gateway token, not your provider key.
-								Held in this page’s memory only.
-							</span>
+							<label htmlFor="play-key"><KeyRound size={14} /> Gateway key</label>
+							<input id="play-key" type="password" autoComplete="off" spellCheck={false} value={key} maxLength={512} placeholder="sk-…" onChange={(event) => setKey(event.target.value)} />
+							<span className="hint">Kept on this page only and gone when you leave.</span>
 						</div>
 						<div className="field">
 							<label htmlFor="play-model">Model</label>
-							<input
-								id="play-model"
-								value={model}
-								onChange={(event) => setModel(event.target.value)}
-								placeholder="Enter a model configured on your channel"
-								maxLength={200}
-								required
-								disabled={busy}
-							/>
-							<span className="hint">
-								For example, gpt-4o-mini. Availability depends on your
-								providers.
-							</span>
-						</div>
-						<div className="field">
-							<label htmlFor="play-prompt">Your message</label>
-							<textarea
-								id="play-prompt"
-								placeholder="What would you like to try?"
-								rows={5}
-								value={prompt}
-								onChange={(event) => setPrompt(event.target.value)}
-								maxLength={8000}
-								required
-								disabled={busy}
-							/>
-							<span className="hint">
-								{formatNumber(prompt.length)} / 8,000 characters
-							</span>
-						</div>
-						<div className="provider-presets" style={{ margin: 0 }}>
-							<button
-								className="btn btn-small"
-								type="button"
-								disabled={busy}
-								onClick={() =>
-									setPrompt(
-										"Explain how an API gateway works in three short bullet points.",
-									)
-								}
-							>
-								<Sparkles size={14} />
-								Explain a concept
-							</button>
-							<button
-								className="btn btn-small"
-								type="button"
-								disabled={busy}
-								onClick={() =>
-									setPrompt(
-										"Write a short Python function that checks whether a string is a palindrome.",
-									)
-								}
-							>
-								<Code2 size={14} />
-								Write some code
-							</button>
+							<input id="play-model" list="play-models" value={model} maxLength={200} placeholder={account.data?.models[0] ?? "gpt-5-mini"} onChange={(event) => setModel(event.target.value)} />
+							<datalist id="play-models">{(account.data?.models ?? []).map((name) => <option key={name} value={name} />)}</datalist>
+							{account.data?.models.length ? (
+								<div className="amount-presets">{account.data.models.slice(0, 6).map((name) => <button key={name} type="button" className="pref-choice mono" aria-pressed={model === name} onClick={() => setModel(name)}>{name}</button>)}</div>
+							) : null}
 						</div>
 						<details className="disclosure">
-							<summary>Request settings</summary>
-							<div className="form">
-								<div className="field field-wide">
-									<label htmlFor="play-system">
-										System instructions (optional)
-									</label>
-									<textarea
-										id="play-system"
-										rows={2}
-										value={system}
-										onChange={(event) => setSystem(event.target.value)}
-										disabled={busy}
-										maxLength={4000}
-										placeholder="You are a helpful assistant."
-									/>
-								</div>
-								<div className="field">
-									<label htmlFor="play-limit">Max output tokens</label>
-									<input
-										id="play-limit"
-										type="number"
-										min={1}
-										max={2048}
-										required
-										value={limit}
-										disabled={busy}
-										onChange={(event) => setLimit(Number(event.target.value))}
-									/>
-								</div>
-								<div className="field">
-									<label htmlFor="play-temp">Temperature</label>
-									<input
-										id="play-temp"
-										type="number"
-										min={0}
-										max={2}
-										step={0.1}
-										required
-										value={temperature}
-										disabled={busy}
-										onChange={(event) =>
-											setTemperature(Number(event.target.value))
-										}
-									/>
+							<summary><SlidersHorizontal size={14} /> More settings</summary>
+							<div>
+								<div className="field"><label htmlFor="play-system">Instructions for the model</label><textarea id="play-system" rows={3} maxLength={4000} value={system} placeholder="You are a helpful assistant." onChange={(event) => setSystem(event.target.value)} /></div>
+								<div className="form">
+									<div className="field"><label htmlFor="play-limit">Longest answer</label><input id="play-limit" type="number" min={1} max={4096} value={limit} onChange={(event) => setLimit(event.target.value)} /><span className="hint">In tokens, up to 4,096.</span></div>
+									<div className="field"><label htmlFor="play-temp">Temperature</label><input id="play-temp" type="number" min={0} max={2} step={0.1} value={temperature} placeholder="Default" onChange={(event) => setTemperature(event.target.value)} /></div>
 								</div>
 							</div>
 						</details>
-						<div className="form-foot">
-							<button
-								className="btn btn-small"
-								type="button"
-								disabled={busy}
-								onClick={reset}
-							>
-								<Eraser size={15} />
-								Reset & clear key
-							</button>
-							{busy ? (
-								<button
-									type="button"
-									className="btn btn-danger"
-									onClick={() => controller.current?.abort()}
-								>
-									<CircleStop size={16} />
-									Stop waiting
-								</button>
-							) : (
-								<button className="btn btn-primary" type="submit">
-									<Play size={16} />
-									Send request
-								</button>
-							)}
-						</div>
-						<p className="hint">
-							Real requests can incur provider charges. Nothing is sent until
-							you confirm.
-						</p>
-					</form>
+						<p className="privacy-note"><ShieldCheck size={16} />Nothing you type here is saved in this browser or in the usage log.</p>
+					</div>
 				</Panel>
-				<div>
-					<Panel
-						title="Response"
-						actions={
-							<button
-								type="button"
-								className="btn btn-small"
-								onClick={() => setExample(!example)}
-								aria-pressed={example}
-							>
-								<Code2 size={15} />
-								{example ? "Hide cURL" : "View cURL"}
-							</button>
-						}
-					>
-						<div className="playground-response">
-							<ErrorNote message={error} />
-							{example ? (
-								<div className="code-window">
-									<div className="code-window-head">
-										<span className="hint">Safe to copy · no key included</span>
-										<CopyButton
-											value={curlExample(origin, body)}
-											label="Copy cURL"
-											iconOnly
-										/>
-									</div>
-									<pre className="code">{curlExample(origin, body)}</pre>
-								</div>
-							) : busy ? (
-								<div className="empty" role="status">
-									<span className="loader" />
-									<h3>Waiting for your model…</h3>
-									<p>
-										Requests time out here after 60 seconds. You can stop
-										waiting at any time.
-									</p>
-								</div>
-							) : result ? (
-								<>
-									<div className="response-head">
-										<Pill tone={httpTone(result.status)}>
-											HTTP {result.status}
-										</Pill>
-										<span className="hint">
-											{formatNumber(result.elapsed)} ms
-											{result.tokens !== undefined
-												? ` · ${formatNumber(result.tokens)} tokens`
-												: ""}
-										</span>
-										<CopyButton
-											value={tab === "JSON" ? result.text : result.message}
-											label="Copy response"
-											iconOnly
-										/>
-									</div>
-									<div
-										className="segmented section"
-										role="group"
-										aria-label="Response format"
-									>
-										{["Message", "JSON"].map((name) => (
-											<button
-												key={name}
-												type="button"
-												className={tab === name ? "active" : ""}
-												aria-pressed={tab === name}
-												onClick={() => setTab(name)}
-											>
-												{name}
-											</button>
-										))}
-									</div>
-									<div
-										className={
-											"response-output" + (tab === "JSON" ? " mono" : "")
-										}
-									>
-										{tab === "JSON" ? result.text : result.message}
-									</div>
-								</>
-							) : (
-								<Empty>
-									<h3>No response yet</h3>
-									<p>
-										Your model’s response will appear here. Add a gateway key
-										and a configured model to send your first request.
-									</p>
-								</Empty>
-							)}
+				<Panel
+					title="Chat"
+					actions={
+						<div className="row-actions push-right">
+							<button type="button" className="btn btn-small" aria-pressed={code} onClick={() => setCode(!code)}><Code2 size={15} />{code ? "Back to chat" : "As cURL"}</button>
+							<button type="button" className="btn btn-small" disabled={busy || !turns.length} onClick={() => { setTurns([]); setError("") }}><Eraser size={15} />Clear</button>
 						</div>
-					</Panel>
-					<p className="privacy-note">
-						<ShieldCheck size={16} />
-						Keys, prompts, and responses are not saved in browser storage.
-						Copied cURL uses an environment variable instead of your key.
-					</p>
-				</div>
+					}
+				>
+					<div className="chat">
+						{code ? (
+							<div className="code-window">
+								<div className="code-window-head"><span className="hint">Uses $FEMBOY_API_KEY, not the key you typed</span><CopyButton value={sample} label="Copy cURL" iconOnly /></div>
+								<pre className="code">{sample}</pre>
+							</div>
+						) : (
+							<div className="chat-log" ref={log} role="log" aria-label="Conversation">
+								{turns.length ? turns.map((turn, index) => (
+									<div className="chat-turn" data-role={turn.role} data-failed={turn.failed || undefined} key={index}>
+										{turn.role === "assistant" ? <Cat className="chat-cat" color="lavender" pose="sit" /> : null}
+										<div>
+											<div className="chat-bubble">{turn.content || <span className="chat-typing" aria-label="Waiting for the first words"><i /><i /><i /></span>}</div>
+											{turn.note || (turn.role === "assistant" && turn.content && !busy) ? (
+												<div className="chat-note">{turn.note ? (turn.failed ? <Pill tone="bad">{turn.note}</Pill> : turn.note) : null}{turn.role === "assistant" && turn.content && !turn.failed ? <CopyButton value={turn.content} label="Copy answer" iconOnly /> : null}</div>
+											) : null}
+										</div>
+									</div>
+								)) : (
+									<Empty spot="chat" cat="lavender">
+										<h3>Say something</h3>
+										<p>Paste a key, pick a model and send a message.</p>
+										<div className="starters">{STARTERS.map((text) => <button key={text} type="button" className="pref-choice" onClick={() => { setDraft(text); document.getElementById("play-draft")?.focus() }}>{text}</button>)}</div>
+									</Empty>
+								)}
+							</div>
+						)}
+						<ErrorNote message={error} />
+						<form className="chat-form" onSubmit={(event: FormEvent) => { event.preventDefault(); void send(draft) }}>
+							<label className="sr-only" htmlFor="play-draft">Your message</label>
+							<textarea id="play-draft" rows={2} maxLength={16000} value={draft} placeholder="Your message. Enter sends, Shift+Enter starts a new line." onChange={(event) => setDraft(event.target.value)} onKeyDown={onKey} />
+							{busy ? (
+								<button type="button" className="btn btn-danger" onClick={() => controller.current?.abort()}><CircleStop size={17} />Stop</button>
+							) : (
+								<button type="submit" className="btn btn-primary" disabled={!draft.trim()}><ArrowUp size={17} />Send</button>
+							)}
+						</form>
+					</div>
+				</Panel>
 			</div>
-			<Callout tone="warn">
-				An enabled provider channel, a valid gateway token, and sufficient user
-				balance are required. If a request fails, inspect its response before
-				sending it again.
-			</Callout>
 		</>
 	)
 }

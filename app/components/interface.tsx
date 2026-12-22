@@ -12,7 +12,8 @@ import {
 import type { ReactNode } from "react"
 import {
 	Check,
-	CheckCircle2,
+	CircleAlert,
+	CircleCheck,
 	Copy,
 	Monitor,
 	Moon,
@@ -20,13 +21,16 @@ import {
 	Sun,
 	X,
 } from "lucide-react"
+import { measureEffects } from "./preferences.tsx"
 
 type Theme = "system" | "light" | "dark"
 const ThemeContext = createContext<{
 	theme: Theme
 	setTheme: (theme: Theme) => void
 }>({ theme: "system", setTheme: () => {} })
-const ToastContext = createContext<(message: string) => void>(() => {})
+type Notify = (message: string, tone?: "ok" | "bad") => void
+type Toast = { id: number; message: string; tone: "ok" | "bad" }
+const ToastContext = createContext<Notify>(() => {})
 const SiteNameContext = createContext("femboy api")
 
 /** The operator's site name (Site settings), for wordmarks. */
@@ -50,10 +54,11 @@ const ConfirmContext = createContext<
 
 export function InterfaceProvider({ children, siteName = "femboy api" }: { children: ReactNode; siteName?: string }) {
 	const [theme, updateTheme] = useState<Theme>("system")
-	const [toast, setToast] = useState("")
+	const [toasts, setToasts] = useState<Toast[]>([])
 	const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
 	const resolveRef = useRef<((answer: boolean) => void) | null>(null)
-	const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+	const toastId = useRef(0)
+	useEffect(() => measureEffects(), [])
 	useEffect(() => {
 		try {
 			const saved = localStorage.getItem("femboy-ui-theme")
@@ -64,7 +69,6 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 			/* UI preferences are optional. */
 		}
 		return () => {
-			if (timer.current) clearTimeout(timer.current)
 			resolveRef.current?.(false)
 		}
 	}, [])
@@ -77,11 +81,16 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 			/* Private mode may block storage. */
 		}
 	}, [])
-	const notify = useCallback((message: string) => {
-		if (timer.current) clearTimeout(timer.current)
-		setToast(message)
-		timer.current = setTimeout(() => setToast(""), 4500)
+	const dismiss = useCallback((id: number) => {
+		setToasts((current) => current.filter((toast) => toast.id !== id))
 	}, [])
+	const notify = useCallback<Notify>((message, tone = "ok") => {
+		toastId.current += 1
+		const id = toastId.current
+		// Three at most: older news makes room instead of being overwritten.
+		setToasts((current) => [...current.slice(-2), { id, message, tone }])
+		setTimeout(() => dismiss(id), tone === "bad" ? 8000 : 4500)
+	}, [dismiss])
 	const confirm = useCallback(
 		(options: Confirmation) =>
 			new Promise<boolean>((resolve) => {
@@ -103,20 +112,20 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 				<ConfirmContext.Provider value={confirm}>
 					{children}
 					<div className="toast-region" role="status" aria-live="polite">
-						{toast ? (
-							<div className="toast">
-								<CheckCircle2 size={18} />
-								<span>{toast}</span>
+						{toasts.map((toast) => (
+							<div className="toast" data-tone={toast.tone} key={toast.id}>
+								{toast.tone === "bad" ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
+								<span>{toast.message}</span>
 								<button
 									type="button"
 									className="icon-btn"
 									aria-label="Dismiss notification"
-									onClick={() => setToast("")}
+									onClick={() => dismiss(toast.id)}
 								>
 									<X size={16} />
 								</button>
 							</div>
-						) : null}
+						))}
 					</div>
 					<Dialog
 						open={Boolean(confirmation)}
@@ -158,6 +167,19 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 		</SiteNameContext.Provider>
 	)
 }
+/** The chosen theme, plus whether the page is dark right now. */
+export function useTheme() {
+	const { theme, setTheme } = useContext(ThemeContext)
+	const [systemDark, setSystemDark] = useState(false)
+	useEffect(() => {
+		const query = window.matchMedia("(prefers-color-scheme: dark)")
+		const update = () => setSystemDark(query.matches)
+		update()
+		query.addEventListener("change", update)
+		return () => query.removeEventListener("change", update)
+	}, [])
+	return { theme, setTheme, dark: theme === "dark" || (theme === "system" && systemDark) }
+}
 export const useToast = () => useContext(ToastContext)
 export const useConfirm = () => useContext(ConfirmContext)
 
@@ -172,7 +194,7 @@ export function HangerMark({ size = 20 }: { size?: number }) {
 			focusable="false"
 		>
 			<path
-				d="M12.8 8.6a3.2 3.2 0 1 1 3.2 3.2v1.8M16 13.6 5.2 21.1C3.9 22 4.5 24 6.1 24h19.8c1.6 0 2.2-2 .9-2.9L16 13.6Z"
+				d="M12.6 8.7A3.4 3.4 0 1 1 17.3 11.8C16.4 12.2 16 12.8 16 13.7M16 13.7C12.6 15.9 8.8 18.5 5.3 21C3.8 22.1 4.5 24.2 6.3 24.2H25.700C27.5 24.2 28.2 22.1 26.7 21C23.2 18.5 19.4 15.9 16 13.7Z"
 				fill="none"
 				stroke="currentColor"
 				strokeWidth="2.4"

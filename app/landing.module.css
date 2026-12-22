@@ -541,7 +541,8 @@
 
 .rail {
   position: relative;
-  margin-top: 26px;
+  /* Headroom for the cat that hops along the bar. */
+  margin-top: 50px;
 }
 
 .railBar {

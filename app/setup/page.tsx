@@ -1,12 +1,13 @@
 import Link from "next/link"
 import { ArrowRight, ArrowUpRight, ShieldCheck } from "lucide-react"
 import { Brand, ThemePicker } from "../components/interface.tsx"
-export const metadata = { title: "Deployment guide · femboy api" }
+// The layout template adds the site name; writing it here doubled it.
+export const metadata = { title: "Deployment guide" }
 export default function SetupGuide() {
 	return (
 		<>
 			<nav className="public-nav" aria-label="Site navigation">
-				<Link href="/" aria-label="femboy api home">
+				<Link href="/" aria-label="Home">
 					<Brand />
 				</Link>
 				<div className="button-row">
@@ -85,7 +86,7 @@ export default function SetupGuide() {
 					<li>
 						<h2>Connect, then verify</h2>
 						<p>
-							Sign in as root and open Deployment in the console. Configure the
+							Sign in as root and open Scheduler in the console. Configure the
 							scheduler, inspect execution history, and add your provider
 							channels. Fund a user balance and issue a gateway key before
 							making a request.
@@ -111,7 +112,7 @@ export default function SetupGuide() {
 				<p className="privacy-note">
 					<ShieldCheck size={17} />
 					Never commit API keys, database passwords, or environment files.
-					Configure secrets through your hosting provider—not through repository
+					Configure secrets through your hosting provider, not through repository
 					files.
 				</p>
 			</main>

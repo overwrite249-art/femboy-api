@@ -20,6 +20,7 @@ import {
 	groupRatios,
 	modelMappings,
 	modelPricing,
+	quotaJournal,
 	redemptionCodes,
 	settings,
 	usageLogs,
@@ -53,6 +54,8 @@ import { monthBucket, rollupRange } from "../util/time.ts"
 export { rollupRange } from "../util/time.ts"
 import { enforceAttemptLimit } from "../ratelimit/index.ts"
 import { quotaAmount, QUOTA_LEDGER_VERSION } from "../quota/index.ts"
+import { getSiteSettings } from "../site/settings.ts"
+import { containsPattern, listTokens, listUsers, usernames } from "./store.ts"
 
 function positive(value: unknown, field: string): number {
 	const parsed = typeof value === "number" ? value : Number(value)
@@ -94,6 +97,16 @@ export async function listPricing(): Promise<ModelPricingDoc[]> {
 	return await (await modelPricing()).find({}, { limit: 500 })
 }
 
+const OPTIONAL_PRICE_FIELDS = [
+	"cachedRatio",
+	"cacheWrite5mRatio",
+	"cacheWrite1hRatio",
+	"imageRatio",
+	"audioRatio",
+	"audioCompletionRatio",
+	"perCallQuota",
+]
+
 export async function upsertPricing(
 	input: Record<string, unknown>,
 ): Promise<ModelPricingDoc> {
@@ -106,20 +119,23 @@ export async function upsertPricing(
 		modelRatio: positive(input.modelRatio, "modelRatio"),
 		completionRatio: positive(input.completionRatio, "completionRatio"),
 	}
-	for (const field of [
-		"cachedRatio",
-		"cacheWrite5mRatio",
-		"cacheWrite1hRatio",
-		"imageRatio",
-		"audioRatio",
-		"audioCompletionRatio",
-		"perCallQuota",
-	]) {
+	for (const field of OPTIONAL_PRICE_FIELDS) {
 		const value = optionalPositive(input[field], field)
 		if (value !== undefined) doc[field] = value
 	}
 
-	await (await modelPricing()).updateOne({ _id: model }, { $set: doc }, true)
+	// A field sent empty is cleared, so an edited price can drop an old
+	// cached-token rate instead of silently keeping it.
+	const cleared = Object.fromEntries(
+		OPTIONAL_PRICE_FIELDS
+			.filter((field) => field in input && doc[field] === undefined)
+			.map((field) => [field, ""]),
+	)
+	await (await modelPricing()).updateOne(
+		{ _id: model },
+		{ $set: doc, ...(Object.keys(cleared).length ? { $unset: cleared } : {}) },
+		true,
+	)
 	// Drop the cached price so the next request bills at the new rate.
 	await redisDel(pricingCacheKey(model))
 	const saved = await (await modelPricing()).findOne({ _id: model })
@@ -173,6 +189,12 @@ export async function deleteMapping(id: string): Promise<void> {
 
 export async function listGroupRatios(): Promise<GroupRatioDoc[]> {
 	return await (await groupRatios()).find({}, { limit: 200 })
+}
+
+export async function deleteGroupRatio(group: string): Promise<void> {
+	// Pricing treats a group without a row as ratio 1, so removing the row
+	// restores list price for that group.
+	if (!(await (await groupRatios()).deleteOne({ _id: group }))) throw notFound("group ratio not found")
 }
 
 export async function upsertGroupRatio(
@@ -235,11 +257,37 @@ export async function createRedemptionBatch(input: {
 	return { batchId, codes }
 }
 
+export type CodeQuery = { batchId?: string; status?: string; limit?: number; skip?: number }
+
+function codeFilter(query: CodeQuery): Record<string, unknown> {
+	const filter: Record<string, unknown> = {}
+	if (query.batchId) filter.batchId = query.batchId.slice(0, 64)
+	if (["unused", "used", "disabled"].includes(query.status ?? "")) filter.status = query.status
+	return filter
+}
+
+export async function countRedemptionCodes(query: CodeQuery = {}): Promise<number> {
+	return await (await redemptionCodes()).countDocuments(codeFilter(query))
+}
+
+/** Revokes codes nobody has spent yet. Used codes are history and stay put. */
+export async function revokeRedemptionCodes(target: { id?: string; batchId?: string }): Promise<number> {
+	const filter = target.id ? { _id: target.id } : { batchId: name(target.batchId, "batchId", 64) }
+	const result = await (await redemptionCodes()).updateMany(
+		{ ...filter, status: "unused" },
+		{ $set: { status: "disabled" } },
+	)
+	if (!result.matchedCount) throw invalidRequest("there is no unused code to revoke")
+	return result.matchedCount
+}
+
 export async function listRedemptionCodes(
-	batchId?: string,
+	query: CodeQuery = {},
 ): Promise<Array<Omit<RedemptionCodeDoc, "codeDigest">>> {
-	const filter = batchId ? { batchId } : {}
-	const rows = await (await redemptionCodes()).find(filter, { limit: 500 })
+	const limit = Math.min(Math.max(Math.floor(query.limit ?? 50), 1), 500)
+	const skip = Math.min(Math.max(Math.floor(query.skip ?? 0), 0), 1_000_000)
+	// Newest first; without a sort a fresh batch could land anywhere in the list.
+	const rows = await (await redemptionCodes()).find(codeFilter(query), { sort: { createdAt: -1 }, limit, skip })
 	return rows.map((row) => {
 		const { codeDigest: _digest, ...rest } = row
 		return rest
@@ -380,6 +428,11 @@ export type UsageSummary = {
 	promptTokens: number
 	completionTokens: number
 	topModels: Array<{ model: string; requests: number; quota: number }>
+	/** One entry per UTC day of the month so far, quiet days included. */
+	daily: Array<{ day: string; requests: number; errors: number; quota: number; tokens: number }>
+	topUsers: Array<{ id: string; name?: string; requests: number; quota: number }>
+	/** Per-channel month totals, keyed by channel id. */
+	byChannel: Record<string, { requests: number; errors: number; quota: number }>
 }
 
 /**
@@ -389,6 +442,7 @@ export type UsageSummary = {
  */
 export async function usageSummary(
 	bucketPrefix = monthBucket(),
+	userId?: string,
 ): Promise<UsageSummary> {
 	// Month buckets are "YYYYMM" but rollup rows are bucketed by ISO hour
 	// ("YYYY-MM-DDTHH"), so the old startsWith() never matched and every
@@ -397,7 +451,7 @@ export async function usageSummary(
 	if (!/^\d{4}(0[1-9]|1[0-2])$/.test(bucketPrefix)) throw invalidRequest("bucket must be a month like 202612", "bucket")
 	const { from, to } = rollupRange(bucketPrefix)
 	const rows = await (await usageRollups()).find(
-		{ bucket: { $gte: from, $lt: to } },
+		{ bucket: { $gte: from, $lt: to }, ...(userId ? { scope: "user", key: userId } : { scope: { $in: ["user", "model", "channel"] } }) },
 		{ limit: 100_000 },
 	)
 	const summary: UsageSummary = {
@@ -409,8 +463,13 @@ export async function usageSummary(
 		promptTokens: 0,
 		completionTokens: 0,
 		topModels: [],
+		daily: monthDays(bucketPrefix).map((day) => ({ day, requests: 0, errors: 0, quota: 0, tokens: 0 })),
+		topUsers: [],
+		byChannel: {},
 	}
 
+	const days = new Map(summary.daily.map((entry) => [entry.day, entry]))
+	const byUser = new Map<string, { requests: number; quota: number }>()
 	const byModel = new Map<string, { requests: number; quota: number }>()
 	for (const row of rows as UsageRollupDoc[]) {
 		if (row.scope === "model") {
@@ -419,8 +478,25 @@ export async function usageSummary(
 			entry.quota += row.quota
 			byModel.set(row.key, entry)
 		}
+		if (row.scope === "channel") {
+			const entry = (summary.byChannel[row.key] ??= { requests: 0, errors: 0, quota: 0 })
+			entry.requests += row.requests
+			entry.errors += row.errors
+			entry.quota += row.quota
+		}
 		// Count totals from a single scope so nothing is counted twice.
 		if (row.scope !== "user") continue
+		const owner = byUser.get(row.key) ?? { requests: 0, quota: 0 }
+		owner.requests += row.requests
+		owner.quota += row.quota
+		byUser.set(row.key, owner)
+		const day = days.get(String(row.bucket).slice(0, 10))
+		if (day) {
+			day.requests += row.requests
+			day.errors += row.errors
+			day.quota += row.quota
+			day.tokens += row.promptTokens + row.completionTokens
+		}
 		summary.requests += row.requests
 		summary.errors += row.errors
 		summary.quota += row.quota
@@ -433,7 +509,37 @@ export async function usageSummary(
 		.map(([model, entry]) => ({ model, ...entry }))
 		.sort((left, right) => right.quota - left.quota)
 		.slice(0, 10)
+	summary.topUsers = [...byUser.entries()]
+		.map(([id, entry]) => ({ id, ...entry }))
+		.sort((left, right) => right.quota - left.quota || right.requests - left.requests)
+		.slice(0, 8)
 	return summary
+}
+
+/** This month's totals per channel, without reading everyone's rollups. */
+export async function channelMonth(): Promise<UsageSummary["byChannel"]> {
+	const { from, to } = rollupRange(monthBucket())
+	const rows = await (await usageRollups()).find({ scope: "channel", bucket: { $gte: from, $lt: to } }, { limit: 100_000 })
+	const totals: UsageSummary["byChannel"] = {}
+	for (const row of rows as UsageRollupDoc[]) {
+		const entry = (totals[row.key] ??= { requests: 0, errors: 0, quota: 0 })
+		entry.requests += row.requests
+		entry.errors += row.errors
+		entry.quota += row.quota
+	}
+	return totals
+}
+
+/** ISO days of a "YYYYMM" month, stopping at today for the current one. */
+function monthDays(bucket: string, now = new Date()): string[] {
+	const year = Number(bucket.slice(0, 4)), month = Number(bucket.slice(4))
+	const days: string[] = []
+	for (let day = 1; day <= new Date(Date.UTC(year, month, 0)).getUTCDate(); day += 1) {
+		const date = new Date(Date.UTC(year, month - 1, day))
+		if (date.getTime() > now.getTime()) break
+		days.push(date.toISOString().slice(0, 10))
+	}
+	return days
 }
 
 export type UsageQuery = {
@@ -442,6 +548,7 @@ export type UsageQuery = {
 	channelId?: string
 	model?: string
 	status?: string
+	requestId?: string
 	limit?: number
 	skip?: number
 	bucket?: string
@@ -457,6 +564,7 @@ export async function listUsage(
 		"channelId",
 		"model",
 		"status",
+		"requestId",
 	] as const) {
 		const value = query[field]
 		if (value) filter[field] = value
@@ -472,19 +580,29 @@ export async function listUsage(
 	return await collection.find(filter, { sort: { createdAt: -1 }, limit, skip })
 }
 
+export type AuditQuery = { limit?: number; skip?: number; action?: string; actorId?: string; targetId?: string }
+
 export async function listAudit(
-	options: { limit?: number; skip?: number } = {},
+	options: AuditQuery = {},
 ): Promise<AuditLogDoc[]> {
 	const limit = Math.min(Math.max(Math.floor(options.limit ?? 50), 1), 200)
 	const skip = Math.min(Math.max(Math.floor(options.skip ?? 0), 0), 1_000_000)
+	const filter: Record<string, unknown> = {}
+	// "user" matches user.create, user.update, ...; "user.update" just itself.
+	if (options.action) {
+		const area = options.action.slice(0, 60).replace(/[^A-Za-z0-9._-]/g, "")
+		filter.action = { $regex: new RegExp("^" + area.replace(/\./g, "\\.") + "(\\.|$)") }
+	}
+	if (options.actorId) filter.actorId = options.actorId.slice(0, 64)
+	if (options.targetId) filter.targetId = options.targetId.slice(0, 200)
 	return await (
 		await auditLogs()
-	).find({}, { sort: { createdAt: -1 }, limit, skip })
+	).find(filter, { sort: { createdAt: -1 }, limit, skip })
 }
 
 /** Everything the console's overview screen needs, in one round trip. */
 export async function consoleOverview(): Promise<Record<string, unknown>> {
-	const [summary, channelCount, enabledChannels, tokenCount, userCount] =
+	const [summary, channelCount, enabledChannels, tokenCount, userCount, site, attention, failures] =
 		await Promise.all([
 			usageSummary(),
 			channels().then((collection) => collection.countDocuments({})),
@@ -495,11 +613,19 @@ export async function consoleOverview(): Promise<Record<string, unknown>> {
 				}),
 			),
 			tokens().then((collection) => collection.countDocuments({})),
-			users().then((collection) => collection.countDocuments({})),
+			users().then((collection) => collection.countDocuments({ status: { $ne: "deleted" } })),
+			getSiteSettings(),
+			attentionList(),
+			listUsage({ status: "error", limit: 5 }).catch(() => [] as UsageLogDoc[]),
 		])
+	const names = await usernames([
+		...summary.topUsers.map((user) => user.id),
+		...failures.map((row) => row.userId),
+	])
+	for (const user of summary.topUsers) user.name = names[user.id]
 	return {
 		summary,
-		siteName: config.siteName,
+		siteName: site.branding.siteName,
 		quotaPerUnit: config.quotaPerUnit,
 		month: monthBucket(),
 		inventory: {
@@ -509,5 +635,115 @@ export async function consoleOverview(): Promise<Record<string, unknown>> {
 			users: userCount,
 		},
 		coordination: config.coordinationBackend,
+		attention,
+		failures: failures.map((row) => ({
+			requestId: row.requestId,
+			model: row.model,
+			user: names[row.userId] ?? row.userId,
+			httpStatus: row.httpStatus,
+			errorCode: row.errorCode,
+			createdAt: row.createdAt,
+		})),
 	}
+}
+
+export type Attention = { id: string; tone: "bad" | "warn" | "info"; title: string; detail: string; href: string }
+
+/**
+ * Things an operator would want to know before they are asked about them.
+ * Each check stands alone: one failing query must not blank the overview.
+ */
+export async function attentionList(now = new Date()): Promise<Attention[]> {
+	const plural = (count: number, one: string, many = one + "s") => `${count} ${count === 1 ? one : many}`
+	const checks: Array<() => Promise<Attention[]>> = [
+		async () => {
+			const rows = await (await channels()).find({}, { sort: { priority: -1 }, limit: 200 })
+			const items: Attention[] = rows
+				.filter((row) => row.autoDisabled)
+				.slice(0, 4)
+				.map((row) => ({
+					id: "channel:" + row._id,
+					tone: "bad",
+					title: `${row.name} was switched off`,
+					detail: `It failed ${plural(row.failCount || 1, "time")} in a row. Test it, then turn it back on.`,
+					href: "/console/channels?q=" + encodeURIComponent(row.name),
+				}))
+			if (!rows.some((row) => row.status === "enabled" && !row.autoDisabled)) {
+				items.unshift({
+					id: "no-channel",
+					tone: "bad",
+					title: rows.length ? "No channel is switched on" : "No provider connected yet",
+					detail: "Every model request fails until at least one channel can take it.",
+					href: rows.length ? "/console/channels" : "/console/channels#create",
+				})
+			}
+			return items
+		},
+		async () => {
+			const site = await getSiteSettings()
+			return site.maintenance.enabled
+				? [{ id: "maintenance", tone: "warn", title: "Maintenance mode is on", detail: "Ordinary users get a 503 with your message.", href: "/console/site" }]
+				: []
+		},
+		async () => {
+			const since = new Date(now.getTime() - 24 * 3_600_000).toISOString().slice(0, 13)
+			const rows = await (await usageRollups()).find({ scope: "global", key: "all", bucket: { $gte: since } }, { limit: 48 })
+			const requests = rows.reduce((sum, row) => sum + row.requests, 0)
+			const errors = rows.reduce((sum, row) => sum + row.errors, 0)
+			return requests >= 20 && errors / requests > 0.1
+				? [{ id: "errors", tone: "bad", title: `${Math.round((errors / requests) * 100)}% of requests failed in the last day`, detail: `${errors} of ${requests}. The usage log shows which channel and why.`, href: "/console/usage?status=error" }]
+				: []
+		},
+		async () => {
+			const broke = await (await users()).find({ status: "enabled", role: "user", quota: { $lte: 0 } }, { limit: 1_000 })
+			if (!broke.length) return []
+			const owners = await (await tokens()).distinct("userId", { status: "enabled", userId: { $in: broke.map((user) => user._id) } })
+			return owners.length
+				? [{ id: "balance", tone: "warn", title: `${plural(owners.length, "account")} with a key ${owners.length === 1 ? "has" : "have"} no balance`, detail: "Their requests are refused until you top them up.", href: "/console/users?sort=lowest" }]
+				: []
+		},
+		async () => {
+			const soon = new Date(now.getTime() + 7 * 86_400_000)
+			const count = await (await tokens()).countDocuments({ status: "enabled", expiresAt: { $gt: now, $lte: soon } })
+			return count
+				? [{ id: "expiring", tone: "info", title: `${plural(count, "key")} ${count === 1 ? "expires" : "expire"} within a week`, detail: "Extend them, or let them lapse.", href: "/console/tokens" }]
+				: []
+		},
+		async () => {
+			const held = await (await quotaJournal()).countDocuments({ state: "pending", expiresAt: { $lte: now } })
+			return held
+				? [{ id: "holds", tone: "warn", title: `${plural(held, "unsettled hold")} on balances`, detail: "Requests that never reported a cost. See the runbook before releasing them.", href: "/console/usage" }]
+				: []
+		},
+	]
+	const results = await Promise.all(checks.map((check) => check().catch(() => [] as Attention[])))
+	return results.flat()
+}
+
+/** Model names that can actually be requested right now, for pickers. */
+export async function servedModels(group?: string): Promise<string[]> {
+	const rows = await (await channels()).find({ status: "enabled" }, { limit: 200 })
+	const names = new Set<string>()
+	for (const row of rows) {
+		if (group && row.groups?.length && !row.groups.includes(group)) continue
+		for (const model of row.models ?? []) if (model && model !== "*") names.add(model)
+	}
+	return [...names].sort((left, right) => left.localeCompare(right)).slice(0, 500)
+}
+
+/** Quick search across people, keys and channels. Never returns a secret. */
+export async function searchConsole(query: string): Promise<Array<{ kind: string; label: string; detail: string; href: string }>> {
+	const q = query.trim().slice(0, 100)
+	if (q.length < 2) return []
+	const [people, keys, rows] = await Promise.all([
+		listUsers({ q, limit: 5 }),
+		listTokens(undefined, { q, limit: 5 }),
+		(await channels()).find({ name: { $regex: containsPattern(q) } }, { limit: 5 }),
+	])
+	const owners = await usernames(keys.map((key) => key.userId))
+	return [
+		...people.map((user) => ({ kind: "user", label: user.displayName || user.username, detail: `@${user.username} · ${user.role}`, href: "/console/users?open=" + user._id })),
+		...rows.map((channel) => ({ kind: "channel", label: channel.name, detail: channel.type, href: "/console/channels?q=" + encodeURIComponent(channel.name) })),
+		...keys.map((key) => ({ kind: "key", label: key.name, detail: `${key.masked} · ${owners[key.userId] ?? "unknown owner"}`, href: "/console/tokens?q=" + encodeURIComponent(key.name) })),
+	]
 }
