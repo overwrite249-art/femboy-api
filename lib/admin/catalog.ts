@@ -54,6 +54,7 @@ import { monthBucket, rollupRange } from "../util/time.ts"
 export { rollupRange } from "../util/time.ts"
 import { enforceAttemptLimit } from "../ratelimit/index.ts"
 import { quotaAmount, QUOTA_LEDGER_VERSION } from "../quota/index.ts"
+import { SCHEDULER_SILENCE_MS, schedulerHealth } from "./health.ts"
 import { getSiteSettings } from "../site/settings.ts"
 import { containsPattern, listTokens, listUsers, usernames } from "./store.ts"
 
@@ -713,6 +714,16 @@ export async function attentionList(now = new Date()): Promise<Attention[]> {
 			const held = await (await quotaJournal()).countDocuments({ state: "pending", expiresAt: { $lte: now } })
 			return held
 				? [{ id: "holds", tone: "warn", title: `${plural(held, "unsettled hold")} on balances`, detail: "Requests that never reported a cost. See the runbook before releasing them.", href: "/console/usage" }]
+				: []
+		},
+		async () => {
+			const { lastRunAt, failing } = await schedulerHealth()
+			// Nothing recorded yet is a fresh deployment, not an outage.
+			if (!lastRunAt) return []
+			if (now.getTime() - Date.parse(lastRunAt) > SCHEDULER_SILENCE_MS)
+				return [{ id: "scheduler", tone: "bad", title: "The scheduler has gone quiet", detail: "No maintenance job has run for over an hour, so health checks and usage totals are falling behind.", href: "/console/setup" }]
+			return failing.length
+				? [{ id: "scheduler", tone: "warn", title: `${plural(failing.length, "scheduled job")} failed last time`, detail: failing.slice(0, 3).join(", ") + ".", href: "/console/setup" }]
 				: []
 		},
 	]

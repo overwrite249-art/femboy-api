@@ -519,3 +519,19 @@
 	.chat-cat { display: none; }
 	.chat-log { height: clamp(300px, 56dvh, 560px); }
 }
+
+/* ---------------------------------------------------------------- system */
+
+.system-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 24px; margin: 0; }
+.system-facts > div + div { padding-left: 24px; border-left: 1.5px dashed var(--border); }
+.system-facts dt { color: var(--muted); font-size: 14px; }
+.system-facts dd { margin: 2px 0 0; font-family: var(--font-display); font-size: 21px; line-height: 1.25; font-variant-numeric: lining-nums tabular-nums; overflow-wrap: anywhere; }
+.system-facts dd code { font-size: 17px; }
+.system-facts dd.hint { font-family: inherit; font-size: 13.5px; }
+.system-facts dd[data-tone="warn"] { color: var(--orange); }
+.system-facts dd[data-tone="bad"] { color: var(--red); }
+.system-facts + .callout { margin: 18px 0 0; }
+@media (max-width: 900px) {
+	.system-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.system-facts > div:nth-child(odd) { padding-left: 0; border-left: 0; }
+}
