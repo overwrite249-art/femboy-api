@@ -57,6 +57,8 @@ export const K = {
 	quotaSettlementBuffer: () => "quota:settlements:v2",
 	/** Distributed lock (cron singleflight). */
 	lock: (name: string) => `lock:${seg(name)}`,
+	/** Hash of job name -> when it last ran and how it went. */
+	cronRuns: () => "cron:runs",
 	/** OAuth CSRF state. */
 	oauthState: (state: string) => `oauth:${seg(state)}`,
 	/** Redemption brute-force counter. */

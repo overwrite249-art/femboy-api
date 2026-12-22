@@ -15,6 +15,7 @@ import { errorResponse, jsonResponse } from "../http/respond.ts"
 import { forbidden, invalidRequest, notFound } from "../http/errors.ts"
 import type { UserDoc } from "../db/types.ts"
 import { healthCheck, probeChannel } from "../cron/jobs.ts"
+import { systemHealth } from "./health.ts"
 import { recordAudit } from "./audit.ts"
 import {
 	channelMonth,
@@ -182,6 +183,11 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 			case "":
 			case "overview": {
 				return ok(await consoleOverview(), context)
+			}
+
+			case "health": {
+				if (method === "GET") return ok(await systemHealth(), context)
+				break
 			}
 
 			case "whoami": {

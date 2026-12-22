@@ -30,7 +30,7 @@
   "dependencies": {
     "lucide-react": "1.42.0",
     "mongodb": "^7.10.1",
-    "next": "^15.5.29",
+    "next": "^15.5.31",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "undici": "^7.30.2"

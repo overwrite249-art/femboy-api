@@ -6,7 +6,7 @@ Amounts are shown in dollars. Hover one to see the exact quota units, or press t
 
 ## Workspace
 
-- **Overview** starts with what needs you: channels that switched themselves off, accounts with a key but no balance, keys about to expire, a failure spike, maintenance mode, unsettled holds. Below that are this month's totals, a daily chart, the most expensive models and people, and the latest failures.
+- **Overview** starts with what needs you: channels that switched themselves off, accounts with a key but no balance, keys about to expire, a failure spike, maintenance mode, unsettled holds. Below that are this month's totals, a daily chart, the most expensive models and people, and the latest failures. The System panel at the bottom shows how far away the database is, when the scheduler last ran and which version is live.
 - **My account** is for everyone, ordinary users included: balance, credit codes, own keys, own usage, own password. Creating keys here is off until root turns on *People can create their own keys* in Site settings.
 - **Playground** is a streaming chat through the gateway. It keeps the key in page memory only. Answers are capped at 4,096 tokens, 1 MiB and two minutes. Stopping does not guarantee that the provider stops charging. The cURL view uses `$FEMBOY_API_KEY`, never the key you typed.
 - **Usage & logs** covers one UTC month: totals, a daily chart, and every request, filtered on the server by outcome, person, channel, key, exact model or request ID. Export writes everything that matches, up to 5,000 rows.
