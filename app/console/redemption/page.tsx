@@ -1,214 +1,151 @@
 "use client"
-
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
+import { Ban, Download, Gift, Plus } from "lucide-react"
+import { CopyButton, Dialog, useConfirm, useToast } from "../../components/interface.tsx"
+import { api, messageOf } from "../api.ts"
+import { AmountField, Callout, DataTable, Empty, ErrorNote, Loading, Money, PageHeader, Pager, Panel, Pill, RefreshButton, Segmented, formatDate, formatUsd, quotaToUsd, statusTone, useApi, withQuery } from "../ui.tsx"
 
-import { api } from "../api.ts"
-import { CopyButton, useConfirm } from "../../components/interface.tsx"
-import { PageHeader, RefreshButton } from "../ui.tsx"
-import {
-	Callout,
-	ErrorNote,
-	Loading,
-	Panel,
-	Pill,
-	formatDate,
-	formatNumber,
-	statusTone,
-	useApi,
-} from "../ui.tsx"
+type Code = { _id: string; codePrefix?: string; quota: number; status: string; batchId?: string; usedBy?: string; usedByName?: string; usedAt?: string; createdAt?: string; expiresAt?: string }
+type Batch = { batchId: string; codes: string[]; worth: number }
+const SIZE = 50
 
-type Code = {
-	_id: string
-	codePrefix?: string
-	quota: number
-	status: string
-	batchId?: string
-	usedBy?: string
-	usedAt?: string
-	createdAt?: string
+function saveText(name: string, text: string) {
+	const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }))
+	const link = document.createElement("a")
+	link.href = url
+	link.download = name
+	link.click()
+	setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export default function RedemptionPage() {
+	const [status, setStatus] = useState<"all" | "unused" | "used" | "disabled">("all")
+	const [batch, setBatch] = useState("")
+	const [page, setPage] = useState(0)
+	useEffect(() => setPage(0), [status, batch])
+	const list = useApi<{ codes: Code[]; total: number; quotaPerUnit: number }>(withQuery("/api/admin/redemption", { status, batch, limit: SIZE, skip: page * SIZE }))
 	const confirm = useConfirm()
-	const list = useApi<{ codes: Code[] }>("/api/admin/redemption")
+	const notify = useToast()
+	const [fresh, setFresh] = useState<Batch | null>(null)
+	const [form, setForm] = useState<{ count: string; quota: number | null; expiresAt: string } | null>(null)
+	const [formError, setFormError] = useState("")
 	const [error, setError] = useState("")
 	const [busy, setBusy] = useState(false)
-	const [codes, setCodes] = useState<string[]>([])
-	const [form, setForm] = useState({ count: "5", quota: "500000" })
+	const per = list.data?.quotaPerUnit ?? 500_000
+	const rows = list.data?.codes ?? []
 
-	async function run(action: () => Promise<unknown>) {
+	async function run(action: () => Promise<unknown>, onError = setError) {
+		if (busy) return
 		setBusy(true)
-		setError("")
+		onError("")
 		try {
 			await action()
 			list.reload()
 		} catch (cause) {
-			setError(
-				cause instanceof Error ? cause.message : "the request was refused",
-			)
+			onError(messageOf(cause))
 		} finally {
 			setBusy(false)
 		}
 	}
-
-	async function create(event: FormEvent) {
+	function create(event: FormEvent) {
 		event.preventDefault()
-		if (busy || codes.length) return
-		if (
-			!(await confirm({
-				title: "Generate credit codes?",
-				description: `This creates ${form.count} single-use codes worth ${form.quota} quota units each. Anyone holding a valid code can redeem its credit; distribute them privately.`,
-				action: "Generate codes",
-			}))
-		)
-			return
+		if (!form) return
 		void run(async () => {
-			const batch = await api.post<{ codes?: string[] }>(
-				"/api/admin/redemption",
-				{
-					count: Number(form.count),
-					quota: Number(form.quota),
-				},
-			)
-			setCodes(batch.codes ?? [])
+			if (!form.quota) throw new Error("Give the codes a value above zero.")
+			const made = await api.post<{ batchId: string; codes: string[] }>("/api/admin/redemption", {
+				count: Number(form.count),
+				quota: form.quota,
+				expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
+			})
+			setFresh({ ...made, worth: form.quota })
+			setForm(null)
+			window.scrollTo({ top: 0 })
+		}, setFormError)
+	}
+	async function revoke(path: string, title: string) {
+		if (!(await confirm({ title, description: "Unused codes stop working for good. Codes already redeemed keep their credit.", action: "Revoke", danger: true }))) return
+		void run(async () => {
+			const { revoked } = await api.remove<{ revoked: number }>(path)
+			notify(`${revoked} ${revoked === 1 ? "code" : "codes"} revoked.`)
 		})
 	}
-
-	const rows = list.data?.codes ?? []
 
 	return (
 		<>
 			<PageHeader
-				eyebrow="Manage"
-				title="Redemption codes"
-				description="Create single-use redemption codes to allocate quota without sharing account credentials."
-				actions={<RefreshButton onClick={list.reload} loading={list.loading} />}
+				eyebrow="manage"
+				title="Credit codes"
+				description="Single-use codes that top up whoever redeems them, from their own account page."
+				actions={
+					<>
+						<RefreshButton onClick={list.reload} loading={list.loading} />
+						<button className="btn btn-primary" type="button" disabled={Boolean(fresh)} onClick={() => { setForm({ count: "5", quota: per, expiresAt: "" }); setFormError("") }}><Plus size={16} />Make codes</button>
+					</>
+				}
 			/>
 			<ErrorNote message={error || list.error} />
-
-			{codes.length > 0 ? (
-				<section className="section">
-					<Callout tone="ok">
-						These codes are shown once. Only their digests are stored, so this
-						list cannot be produced again.
-					</Callout>
-					<pre className="code">{codes.join("\n")}</pre>
+			{fresh ? (
+				<section className="section fresh-codes">
+					<Callout tone="ok"><strong>{fresh.codes.length} {fresh.codes.length === 1 ? "code" : "codes"} worth {formatUsd(quotaToUsd(fresh.worth, per))} each.</strong> This is the only time they are shown, so save them before you leave.</Callout>
+					<pre className="code">{fresh.codes.join("\n")}</pre>
 					<div className="form-foot">
-						<span className="hint">
-							{codes.length} codes · keep this list private
-						</span>
-						<CopyButton value={codes.join("\n")} label="Copy codes" />
-						<button
-							className="btn btn-small"
-							type="button"
-							onClick={() => setCodes([])}
-						>
-							I have saved them
-						</button>
+						<CopyButton value={fresh.codes.join("\n")} label="Copy all" />
+						<button type="button" className="btn btn-small" onClick={() => saveText(`credit-codes-${fresh.batchId}.txt`, fresh.codes.join("\n") + "\n")}><Download size={15} />Download</button>
+						<button type="button" className="btn btn-small btn-primary" onClick={() => setFresh(null)}>I have saved them</button>
 					</div>
 				</section>
 			) : null}
-
-			<section className="section">
-				<Panel title="Redemption codes" note="single use, digest only">
-					{list.loading && rows.length === 0 ? (
-						<Loading />
-					) : rows.length === 0 ? (
-						<div className="empty">No codes yet.</div>
-					) : (
-						<table>
-							<thead>
-								<tr>
-									<th>Prefix</th>
-									<th className="num">Value</th>
-									<th className="hide-sm">Batch</th>
-									<th className="hide-sm">Created</th>
-									<th>State</th>
-								</tr>
-							</thead>
-							<tbody>
-								{rows.map((row) => (
-									<tr key={row._id}>
-										<td className="mono">{(row.codePrefix ?? "") + "..."}</td>
-										<td className="num">{formatNumber(row.quota)}</td>
-										<td className="mono hide-sm hint">
-											{row.batchId ?? "\u2014"}
-										</td>
-										<td className="hide-sm hint">
-											{formatDate(row.createdAt)}
-										</td>
-										<td>
-											<Pill tone={statusTone(row.status)} dot>
-												{row.status}
-											</Pill>
-										</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
-					)}
-				</Panel>
-			</section>
-
-			<section className="section">
-				<Panel title="Generate a batch">
-					<form className="form" onSubmit={create}>
-						<div className="field">
-							<label htmlFor="count">How many</label>
-							<input
-								id="count"
-								type="number"
-								min={1}
-								max={500}
-								step={1}
-								required
-								value={form.count}
-								onChange={(event) =>
-									setForm((current) => ({
-										...current,
-										count: event.target.value,
-									}))
-								}
-								inputMode="numeric"
-							/>
-							<span className="hint">Up to 500 per batch.</span>
+			<Panel>
+				<div className="toolbar">
+					<Segmented label="Filter by state" value={status} onChange={setStatus} options={[["all", "All"], ["unused", "Unused"], ["used", "Redeemed"], ["disabled", "Revoked"]]} />
+					{batch ? (
+						<>
+							<button type="button" className="pref-choice" aria-pressed="true" onClick={() => setBatch("")}>Batch {batch.slice(0, 6)} ✕</button>
+							<button type="button" className="btn btn-small btn-danger" disabled={busy} onClick={() => revoke("/api/admin/redemption/batch/" + batch, "Revoke the rest of this batch?")}><Ban size={15} />Revoke unused</button>
+						</>
+					) : null}
+				</div>
+				{!list.data ? (list.loading ? <Loading rows={5} /> : null) : rows.length ? (
+					<DataTable
+						label="Credit codes, newest first"
+						rows={rows}
+						busy={list.loading}
+						rowKey={(row) => row._id}
+						columns={[
+							{ key: "code", label: "Code", render: (row) => <><code>{row.codePrefix ?? ""}…</code>{row.batchId ? <button type="button" className="link-button small" onClick={() => setBatch(row.batchId ?? "")}>batch {row.batchId.slice(0, 6)}</button> : null}</> },
+							{ key: "value", label: "Worth", num: true, render: (row) => <Money quota={row.quota} per={per} /> },
+							{ key: "state", label: "State", render: (row) => <Pill tone={row.status === "disabled" ? "idle" : statusTone(row.status)} dot>{row.status === "used" ? "redeemed" : row.status === "disabled" ? "revoked" : row.expiresAt && new Date(row.expiresAt) < new Date() ? "expired" : "unused"}</Pill> },
+							{ key: "by", label: "Redeemed by", render: (row) => (row.usedBy ? <>{row.usedByName ?? "deleted user"}<span className="hint">{formatDate(row.usedAt)}</span></> : <span className="hint">nobody</span>) },
+							{ key: "made", label: "Made", render: (row) => <span className="hint">{formatDate(row.createdAt)}{row.expiresAt ? <><br />until {formatDate(row.expiresAt)}</> : null}</span> },
+							{ key: "do", label: "", plain: true, num: true, render: (row) => (row.status === "unused" ? <div className="row-actions"><button type="button" className="icon-btn icon-danger" title="Revoke" aria-label={`Revoke code ${row.codePrefix}`} disabled={busy} onClick={() => revoke("/api/admin/redemption/" + row._id, `Revoke ${row.codePrefix}…?`)}><Ban size={16} /></button></div> : null) },
+						]}
+					/>
+				) : (
+					<Empty spot={status === "all" && !batch ? "jar" : "box"} cat="ginger">
+						<h3>{status === "all" && !batch ? "No codes yet" : "Nothing in this state"}</h3>
+						<p>Make a few and send them to people. Each works once.</p>
+						{status === "all" && !batch ? <button type="button" className="btn btn-primary" onClick={() => setForm({ count: "5", quota: per, expiresAt: "" })}><Gift size={16} />Make codes</button> : null}
+					</Empty>
+				)}
+				{list.data ? <Pager page={page} size={SIZE} total={list.data.total} loading={list.loading} onPage={setPage} noun={list.data.total === 1 ? "code" : "codes"} /> : null}
+			</Panel>
+			<Dialog open={Boolean(form)} title="Make codes" onClose={() => setForm(null)}>
+				{form ? (
+					<form onSubmit={create}>
+						<div className="dialog-body">
+							<ErrorNote message={formError} />
+							<div className="field"><label htmlFor="code-count">How many?</label><input id="code-count" type="number" min={1} max={500} step={1} required value={form.count} onChange={(event) => setForm({ ...form, count: event.target.value })} /><span className="hint">Up to 500 at a time.</span></div>
+							<AmountField label="Worth, each" per={per} units={form.quota} required onChange={(quota) => setForm({ ...form, quota })} presets={[1, 5, 10, 25]} hint={form.quota && Number(form.count) > 0 ? `${formatUsd(quotaToUsd(form.quota * Number(form.count), per))} in total.` : undefined} />
+							<div className="field"><label htmlFor="code-expiry">Valid until <span className="hint">(optional)</span></label><input id="code-expiry" type="datetime-local" value={form.expiresAt} onChange={(event) => setForm({ ...form, expiresAt: event.target.value })} /></div>
 						</div>
-						<div className="field">
-							<label htmlFor="quota">Value each</label>
-							<input
-								id="quota"
-								type="number"
-								min={1}
-								step={1}
-								required
-								value={form.quota}
-								onChange={(event) =>
-									setForm((current) => ({
-										...current,
-										quota: event.target.value,
-									}))
-								}
-								inputMode="numeric"
-							/>
-							<span className="hint">
-								Quota units, not dollars. Check the overview for this
-								deployment’s conversion rate.
-							</span>
-						</div>
-						<div className="form-foot">
-							<span className="hint">Written to the audit log.</span>
-							<button
-								className="btn btn-primary"
-								type="submit"
-								disabled={busy || codes.length > 0}
-							>
-								Generate
-							</button>
+						<div className="dialog-actions">
+							<button type="button" className="btn" onClick={() => setForm(null)}>Cancel</button>
+							<button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "Making…" : "Make codes"}</button>
 						</div>
 					</form>
-				</Panel>
-			</section>
+				) : null}
+			</Dialog>
 		</>
 	)
 }

@@ -110,6 +110,11 @@ const CATALOG: Record<string, PriceCard> = {
 /** Unknown models bill at a mid-tier rate rather than for free. */
 const FALLBACK_CARD: PriceCard = { in: 2.5, out: 10 }
 
+/** The built-in list prices, for the console's price table and calculator. */
+export function builtinPrices(): Array<{ model: string; in: number; out: number }> {
+	return Object.entries(CATALOG).map(([model, card]) => ({ model, in: card.in, out: card.out }))
+}
+
 const CATALOG_KEYS = Object.keys(CATALOG).sort((a, b) => b.length - a.length)
 
 /** Converts a published USD-per-million price into quota per token. */
