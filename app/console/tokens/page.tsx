@@ -1,36 +1,43 @@
 "use client"
-
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
-
-import { api } from "../api.ts"
-import { Plus, KeyRound } from "lucide-react"
-import { useConfirm, useToast } from "../../components/interface.tsx"
-import { matchesSearch, tokenState } from "../../../lib/console/client-utils.ts"
+import Link from "next/link"
+import { KeyRound, Pencil, Plus, RotateCw, Trash2 } from "lucide-react"
+import { Dialog, useConfirm, useToast } from "../../components/interface.tsx"
+import { tokenState } from "../../../lib/console/client-utils.ts"
+import { api, messageOf } from "../api.ts"
+import { KeyBudget } from "../account/home.tsx"
 import {
+	AmountField,
+	Chips,
+	DataTable,
 	Empty,
-	PageHeader,
-	Pagination,
-	RefreshButton,
-	SearchInput,
-} from "../ui.tsx"
-import {
 	ErrorNote,
 	Loading,
+	PageHeader,
+	Pager,
 	Panel,
 	Pill,
+	RefreshButton,
+	SearchInput,
 	SecretOnce,
-	formatDate,
-	formatNumber,
+	Segmented,
+	Switch,
+	formatDay,
+	splitList,
 	statusTone,
 	useApi,
+	useParam,
+	useSettled,
+	withQuery,
 } from "../ui.tsx"
 
 type Token = {
 	_id: string
 	userId: string
+	owner?: string
 	name: string
-	masked?: string
+	masked: string
 	status: string
 	quota: number
 	usedQuota: number
@@ -39,559 +46,256 @@ type Token = {
 	allowedIps?: string[]
 	expiresAt?: string | null
 	createdAt?: string
+	accessedAt?: string
+}
+type Person = { _id: string; username: string; displayName?: string }
+type Form = { id: string; userId: string; name: string; capped: boolean; cap: number | null; models: string; ips: string; expiresAt: string }
+const BLANK: Form = { id: "", userId: "", name: "", capped: false, cap: null, models: "", ips: "", expiresAt: "" }
+const SIZE = 50
+
+/** ISO time to the local "YYYY-MM-DDTHH:mm" a datetime-local input wants. */
+function toLocalInput(value?: string | null): string {
+	if (!value) return ""
+	const date = new Date(value)
+	return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
 
-type User = { _id: string; username: string }
-
 export default function TokensPage() {
+	const [query, setQuery] = useParam("q")
+	const [owner, setOwner] = useParam("owner")
+	const [status, setStatus] = useState<"all" | "enabled" | "disabled" | "expired">("all")
 	const [page, setPage] = useState(0)
-	const list = useApi<{ tokens: Token[] }>(
-		`/api/admin/tokens?limit=100&skip=${page * 100}`,
+	const search = useSettled(query)
+	useEffect(() => setPage(0), [search, status, owner])
+	const list = useApi<{ tokens: Token[]; total: number; quotaPerUnit: number }>(
+		withQuery("/api/admin/tokens", { limit: SIZE, skip: page * SIZE, q: search, status, userId: owner }),
 	)
+	const people = useApi<{ users: Person[] }>("/api/admin/users?limit=200&sort=name")
+	const served = useApi<{ models: string[] }>("/api/admin/models")
 	const confirm = useConfirm()
 	const notify = useToast()
-	const actionPending = useRef(false)
-	const [query, setQuery] = useState("")
-	const [status, setStatus] = useState("all")
-	const [owner, setOwner] = useState("all")
-	const [creating, setCreating] = useState(false)
-	useEffect(() => {
-		const hash = () => {
-			if (window.location.hash === "#create") setCreating(true)
-		}
-		hash()
-		window.addEventListener("hashchange", hash)
-		return () => window.removeEventListener("hashchange", hash)
-	}, [])
-	const users = useApi<{ users: User[] }>("/api/admin/users?limit=200")
+	const [form, setForm] = useState<Form | null>(null)
+	const [formError, setFormError] = useState("")
 	const [error, setError] = useState("")
 	const [busy, setBusy] = useState(false)
 	const [secret, setSecret] = useState("")
-	const [form, setForm] = useState({
-		userId: "",
-		name: "",
-		quota: "",
-		// A key with neither a cap nor "unlimited" has a 0-unit budget and is
-		// refused on its first request, so the safe default is "no per-key cap"
-		// (the owner's balance still limits spending).
-		unlimited: true,
-		allowedModels: "",
-		expiresAt: "",
-		allowedIps: "",
-	})
 
-	async function run(action: () => Promise<unknown>) {
-		if (actionPending.current) return
-		actionPending.current = true
+	useEffect(() => {
+		const open = () => {
+			if (window.location.hash !== "#create") return
+			setForm({ ...BLANK, userId: new URLSearchParams(window.location.search).get("owner") ?? "" })
+			history.replaceState(null, "", window.location.pathname + window.location.search)
+		}
+		open()
+		window.addEventListener("hashchange", open)
+		return () => window.removeEventListener("hashchange", open)
+	}, [])
+
+	async function run(action: () => Promise<unknown>, done = "", onError = setError) {
+		if (busy) return
 		setBusy(true)
-		setError("")
+		onError("")
 		try {
 			await action()
 			list.reload()
-			notify("API key changes saved.")
+			if (done) notify(done)
 		} catch (cause) {
-			setError(
-				cause instanceof Error ? cause.message : "the request was refused",
-			)
+			onError(messageOf(cause))
 		} finally {
-			actionPending.current = false
 			setBusy(false)
 		}
 	}
-
-	function create(event: FormEvent) {
+	function save(event: FormEvent) {
 		event.preventDefault()
+		if (!form) return
 		void run(async () => {
-			if (!form.unlimited && !(Number(form.quota) > 0)) {
-				throw new Error(
-					"Set a quota for this key, or allow it to use the owner's balance without a per-key cap.",
-				)
-			}
-			const body: Record<string, unknown> = {
-				userId: form.userId,
+			if (form.capped && form.cap === null) throw new Error("Enter how much this key may still spend, or turn the limit off.")
+			const body = {
 				name: form.name,
-				unlimitedQuota: form.unlimited,
+				unlimitedQuota: !form.capped,
+				...(form.capped ? { quota: form.cap } : {}),
+				allowedModels: splitList(form.models),
+				allowedIps: splitList(form.ips),
+				expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
 			}
-			if (form.quota) body.quota = Number(form.quota)
-			if (form.expiresAt)
-				body.expiresAt = new Date(form.expiresAt).toISOString()
-			if (form.allowedIps.trim())
-				body.allowedIps = form.allowedIps
-					.split(",")
-					.map((value) => value.trim())
-					.filter(Boolean)
-			if (form.allowedModels) {
-				body.allowedModels = form.allowedModels
-					.split(",")
-					.map((part) => part.trim())
-					.filter((part) => part.length > 0)
+			if (form.id) {
+				await api.patch("/api/admin/tokens/" + form.id, body)
+				notify("Key saved.")
+			} else {
+				if (form.capped && !form.cap) throw new Error("A limit of zero would refuse every request.")
+				const created = await api.post<{ key: string }>("/api/admin/tokens", { ...body, userId: form.userId })
+				setSecret(created.key)
+				window.scrollTo({ top: 0 })
 			}
-			const created = await api.post<{ key: string }>("/api/admin/tokens", body)
-			setSecret(created.key)
-			setForm({
-				userId: "",
-				name: "",
-				quota: "",
-				unlimited: true,
-				allowedModels: "",
-				expiresAt: "",
-				allowedIps: "",
-			})
-			setCreating(false)
-		})
+			setForm(null)
+		}, "", setFormError)
 	}
-
 	async function rotate(token: Token) {
-		if (
-			!(await confirm({
-				title: `Rotate ${token.name}?`,
-				description:
-					"The existing key stops working after rotation. The replacement is shown once. Update every application that uses this token.",
-				action: "Rotate key",
-				danger: true,
-			}))
-		)
-			return
+		if (!(await confirm({ title: `Replace ${token.name}?`, description: "The current key stops working at once. The new one is shown a single time, with the same limits.", action: "Replace key", danger: true }))) return
 		void run(async () => {
-			const rotated = await api.post<{ key: string }>(
-				"/api/admin/tokens/" + token._id + "/rotate",
-			)
+			const rotated = await api.post<{ key: string }>(`/api/admin/tokens/${token._id}/rotate`)
+			setForm(null)
 			setSecret(rotated.key)
+			window.scrollTo({ top: 0 })
 		})
 	}
-
-	async function toggle(token: Token) {
-		const next = token.status === "enabled" ? "disabled" : "enabled"
-		if (
-			next === "disabled" &&
-			!(await confirm({
-				title: `Disable ${token.name}?`,
-				description:
-					"Applications using this key will no longer be able to authenticate until you enable it again.",
-				action: "Disable key",
-			}))
-		)
-			return
-		void run(() =>
-			api.patch("/api/admin/tokens/" + token._id, { status: next }),
-		)
-	}
-
 	async function remove(token: Token) {
-		if (
-			!(await confirm({
-				title: `Delete ${token.name}?`,
-				description:
-					"This permanently revokes the token. Applications using it will lose access. Usage records are retained.",
-				action: "Delete key",
-				danger: true,
-			}))
-		)
-			return
-		void run(() => api.remove("/api/admin/tokens/" + token._id))
+		if (!(await confirm({ title: `Delete ${token.name}?`, description: "Anything still using this key loses access right away. Past usage stays in the log.", action: "Delete key", danger: true }))) return
+		void run(async () => {
+			await api.remove("/api/admin/tokens/" + token._id)
+			setForm(null)
+		}, `${token.name} deleted.`)
 	}
-
-	const allTokens = list.data?.tokens ?? []
-	const names = new Map<string, string>()
-	for (const user of users.data?.users ?? []) names.set(user._id, user.username)
-	const tokens = allTokens.filter(
-		(token) =>
-			matchesSearch(
-				query,
-				token.name,
-				token.masked,
-				token.allowedModels,
-				names.get(token.userId),
-			) &&
-			(status === "all" || tokenState(token) === status) &&
-			(owner === "all" || token.userId === owner),
-	)
-	function openCreate() {
-		setCreating(true)
-		setTimeout(
-			() =>
-				document.getElementById("create")?.scrollIntoView({ block: "start" }),
-			0,
-		)
+	function edit(token: Token) {
+		setFormError("")
+		setForm({
+			id: token._id,
+			userId: token.userId,
+			name: token.name,
+			capped: !token.unlimitedQuota,
+			cap: token.unlimitedQuota ? null : token.quota,
+			models: (token.allowedModels ?? []).join(", "),
+			ips: (token.allowedIps ?? []).join(", "),
+			expiresAt: toLocalInput(token.expiresAt),
+		})
 	}
+	const rows = list.data?.tokens ?? []
+	const per = list.data?.quotaPerUnit ?? 500_000
+	const editing = form?.id ? rows.find((token) => token._id === form.id) : undefined
+	const filtered = Boolean(search || owner || status !== "all")
+	const set = (patch: Partial<Form>) => setForm((current) => (current ? { ...current, ...patch } : current))
 
 	return (
 		<>
 			<PageHeader
-				eyebrow="Manage"
+				eyebrow="manage"
 				title="API keys"
-				description="Issue scoped gateway keys, set limits, and rotate credentials without touching provider accounts."
+				description="What apps use to call the gateway. Give each app its own key, so you can limit or replace one without touching the rest."
 				actions={
 					<>
-						<RefreshButton
-							onClick={() => {
-								list.reload()
-								users.reload()
-							}}
-							loading={list.loading}
-						/>
-						<button
-							className="btn btn-primary"
-							type="button"
-							onClick={openCreate}
-							disabled={Boolean(secret)}
-						>
+						<RefreshButton onClick={list.reload} loading={list.loading} />
+						<button className="btn btn-primary" type="button" onClick={() => { setForm({ ...BLANK, userId: owner }); setFormError("") }}>
 							<Plus size={16} />
-							Create API key
+							New key
 						</button>
 					</>
 				}
 			/>
-			<ErrorNote message={error || list.error || users.error} />
-
-			{secret ? (
-				<SecretOnce
-					label="This API key"
-					value={secret}
-					onDone={() => setSecret("")}
-				/>
-			) : null}
-
-			<section className="section">
-				<div className="section-head">
-					<h2 className="section-title">Gateway keys</h2>
-					<span className="section-note">
-						Separate from provider credentials
+			<ErrorNote message={error || list.error} />
+			{secret ? <SecretOnce label="This key" value={secret} onDone={() => setSecret("")} /> : null}
+			<Panel>
+				<div className="toolbar">
+					<SearchInput value={query} onChange={setQuery} placeholder="Key name, owner or last characters…" />
+					<Segmented label="Filter by state" value={status} onChange={setStatus} options={[["all", "All"], ["enabled", "On"], ["disabled", "Off"], ["expired", "Expired"]]} />
+					<span className="filter-control">
+						<select aria-label="Filter by owner" value={owner} onChange={(event) => setOwner(event.target.value)}>
+							<option value="">All owners</option>
+							{(people.data?.users ?? []).map((person) => <option key={person._id} value={person._id}>{person.username}</option>)}
+						</select>
 					</span>
 				</div>
-				<Panel>
-					<div className="toolbar">
-						<SearchInput
-							value={query}
-							onChange={setQuery}
-							placeholder="Search keys on this page…"
-						/>
-						<span className="filter-control">
-							<select
-								aria-label="Filter token status"
-								value={status}
-								onChange={(event) => setStatus(event.target.value)}
-							>
-								<option value="all">All states</option>
-								<option value="enabled">Enabled</option>
-								<option value="disabled">Disabled</option>
-								<option value="expired">Expired</option>
-							</select>
-						</span>
-						<span className="filter-control">
-							<select
-								aria-label="Filter token owner"
-								value={owner}
-								onChange={(event) => setOwner(event.target.value)}
-							>
-								<option value="all">All owners</option>
-								{(users.data?.users ?? []).map((user) => (
-									<option key={user._id} value={user._id}>
-										{user.username}
-									</option>
-								))}
-							</select>
-						</span>
-					</div>
-					{list.loading && tokens.length === 0 ? (
-						<Loading />
-					) : tokens.length === 0 ? (
-						<Empty>
-							<h3>
-								{allTokens.length ? "No matching keys" : "No keys issued"}
-							</h3>
-							<p>
-								{allTokens.length
-									? "Try different filters to find your token."
-									: "Create a scoped key for each application. You’ll see the full secret only once."}
-							</p>
-							{allTokens.length ? (
-								<button
-									className="btn btn-small"
-									type="button"
-									onClick={() => {
-										setQuery("")
-										setStatus("all")
-										setOwner("all")
-									}}
-								>
-									Clear filters
-								</button>
-							) : (
-								<button
-									className="btn btn-primary"
-									type="button"
-									onClick={openCreate}
-								>
-									<KeyRound size={16} />
-									Create your first key
-								</button>
-							)}
-						</Empty>
-					) : (
-						<div
-							className="table-wrap"
-							role="region"
-							tabIndex={0}
-							aria-label="Tokens table, scroll for more columns"
-						>
-							<table>
-								<thead>
-									<tr>
-										<th>Name</th>
-										<th>Key</th>
-										<th className="hide-sm">Owner</th>
-										<th className="num hide-sm">Quota</th>
-										<th className="hide-sm">Models</th>
-										<th>State</th>
-										<th>
-											<span className="sr-only">Actions</span>
-										</th>
-									</tr>
-								</thead>
-								<tbody>
-									{tokens.map((token) => (
-										<tr key={token._id}>
-											<td>
-												{token.name}
-												<div className="hint">
-													Created {formatDate(token.createdAt)}
-												</div>
-												{token.expiresAt ? (
-													<div className="hint">
-														Expires {formatDate(token.expiresAt)}
-													</div>
-												) : null}
-											</td>
-											<td className="mono">{token.masked ?? "sk-..."}</td>
-											<td className="hide-sm">
-												{names.get(token.userId) ?? token.userId}
-											</td>
-											<td className="num hide-sm">
-												{token.unlimitedQuota
-													? "unlimited"
-													: formatNumber(token.usedQuota) +
-														" / " +
-														formatNumber(token.quota)}
-											</td>
-											<td className="hide-sm hint">
-												{(token.allowedModels ?? []).length === 0
-													? "any"
-													: (token.allowedModels ?? []).join(", ")}
-											</td>
-											<td>
-												<Pill
-													tone={
-														tokenState(token) === "expired"
-															? "warn"
-															: statusTone(token.status)
-													}
-													dot
-												>
-													{tokenState(token)}
-												</Pill>
-											</td>
-											<td className="num">
-												<button
-													className="btn btn-small"
-													type="button"
-													onClick={() => rotate(token)}
-													disabled={busy || Boolean(secret)}
-												>
-													Rotate
-												</button>{" "}
-												<button
-													className="btn btn-small"
-													type="button"
-													onClick={() => toggle(token)}
-													disabled={busy || Boolean(secret)}
-												>
-													{token.status === "enabled" ? "Disable" : "Enable"}
-												</button>{" "}
-												<button
-													className="btn btn-small btn-danger"
-													type="button"
-													onClick={() => remove(token)}
-													disabled={busy || Boolean(secret)}
-												>
-													Delete
-												</button>
-											</td>
-										</tr>
-									))}
-								</tbody>
-							</table>
-						</div>
-					)}
-					<Pagination
-						page={page}
-						hasMore={allTokens.length === 100}
-						loading={list.loading}
-						count={tokens.length}
-						onPage={setPage}
+				{!list.data ? (
+					list.loading ? <Loading rows={5} /> : null
+				) : rows.length ? (
+					<DataTable
+						label="API keys"
+						rows={rows}
+						busy={list.loading}
+						rowKey={(token) => token._id}
+						openLabel={(token) => token.name}
+						onOpen={edit}
+						columns={[
+							{ key: "name", label: "Key", render: (token) => <><strong>{token.name}</strong><span className="hint mono">{token.masked}</span></> },
+							{ key: "on", label: "On", render: (token) => (
+								<div className="state-cell">
+									<Switch bare checked={token.status === "enabled"} disabled={busy} label={`${token.name} is on`} onChange={(on) => run(() => api.patch("/api/admin/tokens/" + token._id, { status: on ? "enabled" : "disabled" }), `${token.name} is ${on ? "on" : "off"}.`)} />
+									{tokenState(token) === "expired" ? <Pill tone="warn">expired</Pill> : null}
+								</div>
+							) },
+							{ key: "owner", label: "Owner", render: (token) => <Link className="link" href={"/console/users?open=" + token.userId}>{token.owner ?? "deleted user"}</Link> },
+							{ key: "spent", label: "Spent", render: (token) => <KeyBudget row={token} per={per} /> },
+							{ key: "models", label: "Models", render: (token) => <Chips items={token.allowedModels ?? []} empty="Any model" max={2} /> },
+							{ key: "seen", label: "Created", render: (token) => <>{formatDay(token.createdAt)}{token.expiresAt ? <span className="hint">{tokenState(token) === "expired" ? "expired" : "expires"} {formatDay(token.expiresAt)}</span> : null}</> },
+							{ key: "edit", label: "", plain: true, num: true, render: (token) => (
+								<div className="row-actions">
+									<button className="icon-btn" type="button" title="Replace key" aria-label={`Replace ${token.name}`} disabled={busy} onClick={() => rotate(token)}><RotateCw size={16} /></button>
+									<button className="icon-btn" type="button" title="Edit" aria-label={`Edit ${token.name}`} onClick={() => edit(token)}><Pencil size={16} /></button>
+								</div>
+							) },
+						]}
 					/>
-				</Panel>
-			</section>
+				) : (
+					<Empty spot={filtered ? "box" : "key"} cat={filtered ? "grey" : "cream"}>
+						<h3>{filtered ? "Nothing matches" : "No keys yet"}</h3>
+						<p>{filtered ? "Try another search, state or owner." : "Create one for each app. The full key is shown once."}</p>
+						{filtered ? (
+							<button className="btn btn-small" type="button" onClick={() => { setQuery(""); setOwner(""); setStatus("all") }}>Clear filters</button>
+						) : (
+							<button className="btn btn-primary" type="button" onClick={() => setForm(BLANK)}><KeyRound size={16} />Create your first key</button>
+						)}
+					</Empty>
+				)}
+				{list.data ? <Pager page={page} size={SIZE} total={list.data.total} loading={list.loading} onPage={setPage} noun={list.data.total === 1 ? "key" : "keys"} /> : null}
+			</Panel>
 
-			<section className="section create-anchor" id="create">
-				{creating ? (
-					<>
-						<div className="section-head">
-							<h2 className="section-title">Create a gateway key</h2>
-							<span className="section-note">
-								shown once, then only as a digest
-							</span>
-						</div>
-						<Panel>
-							<form className="form" onSubmit={create}>
+			<Dialog open={Boolean(form)} title={form?.id ? "Edit key" : "New key"} className="sheet" onClose={() => setForm(null)}>
+				{form ? (
+					<form onSubmit={save} autoComplete="off">
+						<div className="dialog-body">
+							<ErrorNote message={formError} />
+							{editing ? (
+								<div className="sheet-facts">
+									<Pill tone={tokenState(editing) === "expired" ? "warn" : statusTone(editing.status)} dot>{tokenState(editing)}</Pill>
+									<code>{editing.masked}</code>
+									<span className="hint">owned by {editing.owner ?? "a deleted user"}</span>
+								</div>
+							) : (
 								<div className="field">
-									<label htmlFor="userId">Owner</label>
-									<select
-										id="userId"
-										value={form.userId}
-										onChange={(event) =>
-											setForm((current) => ({
-												...current,
-												userId: event.target.value,
-											}))
-										}
-										required
-									>
-										<option value="">select a user</option>
-										{(users.data?.users ?? []).map((user) => (
-											<option key={user._id} value={user._id}>
-												{user.username}
-											</option>
-										))}
+									<label htmlFor="key-owner">Whose balance does it spend?</label>
+									<select id="key-owner" required value={form.userId} onChange={(event) => set({ userId: event.target.value })}>
+										<option value="">Choose a person</option>
+										{(people.data?.users ?? []).map((person) => <option key={person._id} value={person._id}>{person.displayName && person.displayName !== person.username ? `${person.displayName} (${person.username})` : person.username}</option>)}
 									</select>
 								</div>
+							)}
+							<div className="field">
+								<label htmlFor="key-name">What is it for?</label>
+								<input id="key-name" required maxLength={120} placeholder="discord bot, production" value={form.name} onChange={(event) => set({ name: event.target.value })} />
+							</div>
+							<Switch checked={form.capped} onChange={(capped) => set({ capped })} label="Limit how much it may spend" hint="Off: only the owner's balance limits it." />
+							{form.capped ? <AmountField label={form.id ? "Left to spend" : "Spending limit"} per={per} units={form.cap} onChange={(cap) => set({ cap })} presets={[1, 5, 10, 25]} hint={form.id ? "Sets what remains from now on. What it already spent is not affected." : undefined} /> : null}
+							<div className="field">
+								<label htmlFor="key-models">Only these models</label>
+								<input id="key-models" list="key-model-list" value={form.models} placeholder="Any model" onChange={(event) => set({ models: event.target.value })} />
+								<datalist id="key-model-list">{(served.data?.models ?? []).map((model) => <option key={model} value={model} />)}</datalist>
+								<span className="hint">Separate with commas. Empty allows everything the owner's group can reach.</span>
+							</div>
+							<div className="form">
 								<div className="field">
-									<label htmlFor="tname">Name</label>
-									<input
-										id="tname"
-										value={form.name}
-										onChange={(event) =>
-											setForm((current) => ({
-												...current,
-												name: event.target.value,
-											}))
-										}
-										placeholder="laptop"
-										required
-									/>
-								</div>
-								<div className="field">
-									<label htmlFor="tquota">Quota</label>
-									<input
-										id="tquota"
-										type="number"
-										min={0}
-										step={1}
-										value={form.quota}
-										onChange={(event) =>
-											setForm((current) => ({
-												...current,
-												quota: event.target.value,
-											}))
-										}
-										inputMode="numeric"
-										placeholder="500000"
-									/>
-									<span className="hint">
-										Quota units, not dollars. Check the overview for this
-										deployment’s conversion rate.
-									</span>
+									<label htmlFor="key-expiry">Expires</label>
+									<input id="key-expiry" type="datetime-local" value={form.expiresAt} onChange={(event) => set({ expiresAt: event.target.value })} />
+									<span className="hint">Your local time. Empty means never.</span>
 								</div>
 								<div className="field">
-									<label htmlFor="tmodels">Allowed models</label>
-									<input
-										id="tmodels"
-										value={form.allowedModels}
-										onChange={(event) =>
-											setForm((current) => ({
-												...current,
-												allowedModels: event.target.value,
-											}))
-										}
-										placeholder="gpt-4o, claude-*"
-									/>
-									<span className="hint">
-										A single trailing asterisk is the only wildcard.
-									</span>
+									<label htmlFor="key-ips">Only from these addresses</label>
+									<input id="key-ips" value={form.ips} placeholder="203.0.113.7, 198.51.100.0/24" onChange={(event) => set({ ips: event.target.value })} />
 								</div>
-								<div className="field">
-									<label htmlFor="texpiry">Expires at (your local time)</label>
-									<input
-										id="texpiry"
-										type="datetime-local"
-										value={form.expiresAt}
-										onChange={(event) =>
-											setForm((current) => ({
-												...current,
-												expiresAt: event.target.value,
-											}))
-										}
-									/>
-									<span className="hint">Leave empty for no expiration.</span>
+							</div>
+							{editing ? (
+								<div className="sheet-links">
+									<button type="button" className="btn btn-small" disabled={busy} onClick={() => rotate(editing)}><RotateCw size={15} />Replace key</button>
+									<Link className="btn btn-small" href={"/console/usage?token=" + editing._id}>See its requests</Link>
 								</div>
-								<div className="field">
-									<label htmlFor="tips">Allowed IPs / CIDRs</label>
-									<input
-										id="tips"
-										value={form.allowedIps}
-										onChange={(event) =>
-											setForm((current) => ({
-												...current,
-												allowedIps: event.target.value,
-											}))
-										}
-										placeholder="203.0.113.10, 198.51.100.0/24"
-									/>
-									<span className="hint">
-										Comma-separated. Empty allows any IP.
-									</span>
-								</div>
-								<div className="field field-wide">
-									<div className="check">
-										<input
-											id="unlimited"
-											type="checkbox"
-											checked={form.unlimited}
-											onChange={(event) =>
-												setForm((current) => ({
-													...current,
-													unlimited: event.target.checked,
-												}))
-											}
-										/>
-										<label htmlFor="unlimited">
-											No per-token quota cap (owner balance still applies)
-										</label>
-									</div>
-								</div>
-								<div className="form-foot">
-									<span className="hint">Written to the audit log.</span>
-									<button
-										className="btn"
-										type="button"
-										disabled={busy}
-										onClick={() => setCreating(false)}
-									>
-										Cancel
-									</button>
-									<button
-										className="btn btn-primary"
-										type="submit"
-										disabled={busy || Boolean(secret)}
-									>
-										{busy ? "Creating…" : "Create API key"}
-									</button>
-								</div>
-							</form>
-						</Panel>
-					</>
+							) : null}
+						</div>
+						<div className="dialog-actions">
+							{editing ? <button type="button" className="btn btn-danger push-left" disabled={busy} onClick={() => remove(editing)}><Trash2 size={16} />Delete</button> : null}
+							<button type="button" className="btn" onClick={() => setForm(null)}>Cancel</button>
+							<button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "Saving…" : form.id ? "Save" : "Create key"}</button>
+						</div>
+					</form>
 				) : null}
-			</section>
+			</Dialog>
 		</>
 	)
 }

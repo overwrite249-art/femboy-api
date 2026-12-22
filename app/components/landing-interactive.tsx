@@ -9,13 +9,6 @@ import { landingExamples } from "../../lib/landing/examples.ts";
 import styles from "../landing.module.css";
 import { CatRoute } from "./cats.tsx";
 
-const repository = "https://github.com/overwrite249-art/femboy-api";
-const navigation = [
-  ["Routing", "/#routing"],
-  ["Integration", "/#integration"],
-  ["Deployment", "/setup"],
-  ["Questions", "/#questions"],
-] as const;
 
 export function LandingWordmark() {
   const [main, suffix] = splitSiteName(useSiteName());
@@ -32,8 +25,19 @@ export function LandingWordmark() {
   );
 }
 
-export function LandingNavigation() {
+/**
+ * Links come from the page, so a section switched off in Site settings also
+ * leaves the menu, and the source link follows the operator's repository.
+ */
+export function LandingNavigation({
+  links: navigation,
+  repository,
+}: {
+  links: Array<readonly [string, string]>;
+  repository: string;
+}) {
   const [open, setOpen] = useState(false);
+  const siteName = useSiteName();
   const menuId = useId();
   return (
     <>
@@ -41,7 +45,7 @@ export function LandingNavigation() {
         <div className={`${styles.shell} ${styles.headerInner}`}>
           <Link
             href="/"
-            aria-label="Femboy API home"
+            aria-label={`${siteName} home`}
             className={styles.homeLink}
           >
             <LandingWordmark />
@@ -163,15 +167,16 @@ export function RouteDemo() {
 
   useEffect(() => {
     function measure() {
-      const start = rail.current;
       const hook = elected >= 0 ? hooks.current[elected] : null;
-      if (!start || !hook) {
+      const item = hook?.offsetParent as HTMLElement | null;
+      if (!rail.current || !hook || !item) {
         setTravel(null);
         return;
       }
-      const from = start.getBoundingClientRect();
-      const to = hook.getBoundingClientRect();
-      setTravel(Math.round(to.left + to.width / 2 - from.left));
+      // Layout offsets, not getBoundingClientRect: the text size preference
+      // zooms the page, and zoomed pixels put the marker beside the hook.
+      const list = item.offsetParent as HTMLElement | null;
+      setTravel(item.offsetLeft + (list === rail.current ? 0 : (list?.offsetLeft ?? 0)) + item.offsetWidth / 2);
     }
     measure();
     window.addEventListener("resize", measure);
@@ -193,7 +198,7 @@ export function RouteDemo() {
             focusable="false"
           >
             <path
-              d="M4 6c14 0 30 6 40 22m0 0-1-9m1 9-9-3"
+              d="M5 7C20 4 35 11 42 26M42 26.5L43.5 16M42 26.5L32.5 22"
               fill="none"
               stroke="currentColor"
               strokeWidth="2.4"
@@ -206,7 +211,7 @@ export function RouteDemo() {
       </div>
       <div className={styles.rail} ref={rail}>
         <span className={styles.railBar} aria-hidden="true" />
-        <CatRoute route="rail" className="cat-on-rail" color="lavender" />
+        <CatRoute along="li" className="cat-on-rail" color="lavender" start={1} height={48} />
         <span
           className={styles.courier}
           data-visible={travel !== null ? "true" : "false"}

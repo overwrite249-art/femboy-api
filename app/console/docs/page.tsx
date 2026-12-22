@@ -43,7 +43,7 @@ export default function DocsPage() {
 	return (
 		<>
 			<PageHeader
-				eyebrow="Reference"
+				eyebrow="reference"
 				title="API reference"
 				description="Endpoints, parameters and examples, from a first request to production integration."
 				actions={
