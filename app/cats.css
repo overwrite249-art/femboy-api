@@ -363,16 +363,21 @@
 	right: 14px;
 	bottom: calc(100% - 3px);
 	z-index: 3;
+	/* It lies across the end of the last menu link, which has to stay clickable. */
+	pointer-events: none;
 }
 
-/* Settings: sitting on a panel, judging your choices. */
+/* Settings: sitting on a panel, judging your choices. The panel moves down to
+   make room, so the cat never lands on the buttons above it. */
 .cat-on-settings {
-	--cat-size: 86px;
+	--cat-size: 74px;
 	position: absolute;
-	right: 170px;
-	top: -69px;
+	right: 44px;
+	top: -59px;
 	z-index: 3;
 }
+.section:has(> .cat-on-settings) { margin-top: 70px; }
+:root[data-cats="off"] .section:has(> .cat-on-settings) { margin-top: 0; }
 
 /* ------------------------------------------------------------ preferences */
 
@@ -398,5 +403,15 @@
 		--cat-size: 66px;
 		right: 24px;
 		top: -53px;
+	}
+}
+
+/* Where the sign-in art shrinks to a strip, the cat shrinks with it and keeps
+   to the rug instead of lying on the headline. */
+@media (max-width: 900px) {
+	.cat-on-rack {
+		--cat-size: 56px;
+		left: 0;
+		margin-left: -10px;
 	}
 }
