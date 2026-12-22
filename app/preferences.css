@@ -94,6 +94,27 @@
 	transition-duration: 0.001ms !important;
 }
 
+/* ----------------------------------------------------------- light effects */
+
+/*
+ * For devices that struggle (lib/console/preferences.ts decides, or the
+ * person does). Off: blur, big soft shadows, filters, and anything that
+ * moves on its own. Kept: colour, layout, and quick feedback on what you
+ * touch, so the site still looks and answers the same.
+ */
+:root[data-lite="on"] { scroll-behavior: auto; --shadow: none; --lift: none; }
+:root[data-lite="on"] .topbar { background: var(--canvas); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root[data-lite="on"] dialog::backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; animation: none; }
+:root[data-lite="on"] .dialog { box-shadow: none; }
+:root[data-lite="on"] img,
+:root[data-lite="on"] button { filter: none; }
+:root[data-lite="on"] *,
+:root[data-lite="on"] *::before,
+:root[data-lite="on"] *::after {
+	animation: none !important;
+	will-change: auto !important;
+}
+
 /* ------------------------------------------------------ settings page bits */
 
 .pref-grid {

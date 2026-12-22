@@ -1,20 +1,23 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
+import "./console.css"
 import {
 	Activity,
 	ArrowRight,
 	BookOpen,
 	Boxes,
 	ChevronRight,
+	CircleUserRound,
 	Gift,
 	KeyRound,
 	LayoutDashboard,
 	LogOut,
 	Menu,
+	Moon,
 	PanelLeftClose,
 	PanelLeftOpen,
 	Palette,
@@ -23,6 +26,7 @@ import {
 	Settings2,
 	ShieldCheck,
 	SlidersHorizontal,
+	Sun,
 	UsersRound,
 	Wallet,
 } from "lucide-react"
@@ -32,10 +36,13 @@ import {
 	Dialog,
 	HangerMark,
 	ThemePicker,
+	useSiteName,
+	useTheme,
 } from "../components/interface.tsx"
-import { loadSession, signOut } from "./api.ts"
+import { api, loadSession, messageOf, signOut } from "./api.ts"
 import type { ConsoleUser } from "./api.ts"
-import { SessionContext } from "./session-context.tsx"
+import { SessionContext, SessionRefreshContext } from "./session-context.tsx"
+import { formatUsd } from "./ui.tsx"
 import { Cat } from "../components/cats.tsx"
 import { matchesSearch } from "../../lib/console/client-utils.ts"
 
@@ -49,109 +56,29 @@ type NavEntry = {
 	root?: boolean
 }
 const NAV: NavEntry[] = [
-	{
-		href: "/console",
-		label: "Overview",
-		group: "Workspace",
-		icon: LayoutDashboard,
-		description: "Deployment state and recent usage",
-		member: true,
-	},
-	{
-		href: "/console/playground",
-		label: "Playground",
-		group: "Workspace",
-		icon: Play,
-		description: "Try a chat completion request",
-		member: true,
-	},
-	{
-		href: "/console/channels",
-		label: "Channels",
-		group: "Workspace",
-		icon: Boxes,
-		description: "Connect and manage model providers",
-	},
-	{
-		href: "/console/usage",
-		label: "Usage & logs",
-		group: "Workspace",
-		icon: Activity,
-		description: "Inspect requests, tokens, and spend",
-	},
-	{
-		href: "/console/tokens",
-		label: "API keys",
-		group: "Manage",
-		icon: KeyRound,
-		description: "Issue and rotate scoped gateway tokens",
-	},
-	{
-		href: "/console/users",
-		label: "Users",
-		group: "Manage",
-		icon: UsersRound,
-		description: "Manage roles and quota balances",
-	},
-	{
-		href: "/console/pricing",
-		label: "Pricing",
-		group: "Manage",
-		icon: Wallet,
-		description: "Pricing overrides and model aliases",
-	},
-	{
-		href: "/console/redemption",
-		label: "Redemption",
-		group: "Manage",
-		icon: Gift,
-		description: "Generate single-use credit codes",
-	},
-	{
-		href: "/console/audit",
-		label: "Audit trail",
-		group: "System",
-		icon: ShieldCheck,
-		description: "Review administrative changes",
-	},
-	{
-		href: "/console/setup",
-		label: "Deployment",
-		group: "System",
-		icon: SlidersHorizontal,
-		description: "Configure scheduled maintenance",
-		root: true,
-	},
-	{
-		href: "/console/settings",
-		label: "Settings",
-		group: "System",
-		icon: Settings2,
-		description: "Appearance, sign-in methods and stored configuration",
-		// Every signed-in person may personalise the console and link logins.
-		member: true,
-	},
-	{
-		href: "/console/site",
-		label: "Site settings",
-		group: "System",
-		icon: Palette,
-		description: "Branding, announcement, sign-up, maintenance and defaults",
-	},
-	{
-		href: "/console/docs",
-		label: "API reference",
-		group: "System",
-		icon: BookOpen,
-		description: "Integration examples and endpoint reference",
-		member: true,
-	},
+	{ href: "/console", label: "Overview", group: "Workspace", icon: LayoutDashboard, description: "How the gateway is doing right now", member: true },
+	{ href: "/console/account", label: "My account", group: "Workspace", icon: CircleUserRound, description: "Balance, your keys and your usage", member: true },
+	{ href: "/console/playground", label: "Playground", group: "Workspace", icon: Play, description: "Try a chat completion request", member: true },
+	{ href: "/console/usage", label: "Usage & logs", group: "Workspace", icon: Activity, description: "Every request, what it cost and why it failed" },
+	{ href: "/console/channels", label: "Channels", group: "Manage", icon: Boxes, description: "Provider accounts, priority and health" },
+	{ href: "/console/tokens", label: "API keys", group: "Manage", icon: KeyRound, description: "Issue, limit and rotate gateway keys" },
+	{ href: "/console/users", label: "Users", group: "Manage", icon: UsersRound, description: "People, roles, balances and limits" },
+	{ href: "/console/pricing", label: "Pricing", group: "Manage", icon: Wallet, description: "Model prices, aliases and group discounts" },
+	{ href: "/console/redemption", label: "Credit codes", group: "Manage", icon: Gift, description: "Codes people redeem for balance" },
+	{ href: "/console/audit", label: "Audit trail", group: "System", icon: ShieldCheck, description: "Who changed what, and when" },
+	{ href: "/console/site", label: "Site settings", group: "System", icon: Palette, description: "Branding, sign-up, maintenance and defaults" },
+	{ href: "/console/setup", label: "Scheduler", group: "System", icon: SlidersHorizontal, description: "Maintenance jobs that keep usage up to date", root: true },
+	{ href: "/console/settings", label: "Preferences", group: "System", icon: Settings2, description: "Appearance, sign-in methods and stored values", member: true },
+	{ href: "/console/docs", label: "API reference", group: "System", icon: BookOpen, description: "Endpoints, examples and troubleshooting", member: true },
 ]
 function active(path: string, href: string) {
 	return href === "/console"
 		? path === href
 		: path === href || path.startsWith(href + "/")
 }
+
+type Hit = { key: string; label: string; detail: string; icon: LucideIcon; run: () => void }
+const HIT_ICONS: Record<string, LucideIcon> = { user: UsersRound, channel: Boxes, key: KeyRound }
 
 export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	const pathname = usePathname() ?? "/console"
@@ -166,25 +93,47 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	const [query, setQuery] = useState("")
 	const [selected, setSelected] = useState(0)
 	const [host, setHost] = useState("")
+	const [apple, setApple] = useState(false)
+	const [found, setFound] = useState<Array<{ kind: string; label: string; detail: string; href: string }>>([])
+	const [offline, setOffline] = useState("")
+	const [recheck, setRecheck] = useState(0)
 	const searchRef = useRef<HTMLInputElement>(null)
+	const siteName = useSiteName()
+	const { setTheme, dark } = useTheme()
+	const refreshSession = useCallback(() => setRecheck((value) => value + 1), [])
 	useEffect(() => {
 		setHost(window.location.host)
-	}, [])
+		setApple(/Mac|iPhone|iPad/.test(navigator.platform))
+		window.addEventListener("console:recheck-session", refreshSession)
+		return () => window.removeEventListener("console:recheck-session", refreshSession)
+	}, [refreshSession])
 	useEffect(() => {
-		let cancelled = false
 		setMobile(false)
 		setPalette(false)
-		loadSession().then((value) => {
-			if (cancelled) return
-			setUser(value)
-			setChecked(true)
-			if (!value)
-				router.replace("/login?redirect=" + encodeURIComponent(pathname))
-		})
+	}, [pathname])
+	useEffect(() => {
+		let cancelled = false
+		let retry: ReturnType<typeof setTimeout> | undefined
+		loadSession()
+			.then((value) => {
+				if (cancelled) return
+				setUser(value)
+				setChecked(true)
+				setOffline("")
+				if (!value)
+					router.replace("/login?redirect=" + encodeURIComponent(pathname + window.location.search))
+			})
+			.catch((cause: unknown) => {
+				// Not an answer about the session, so nobody is signed out for it.
+				if (cancelled) return
+				setOffline(messageOf(cause))
+				retry = setTimeout(refreshSession, 5000)
+			})
 		return () => {
 			cancelled = true
+			if (retry) clearTimeout(retry)
 		}
-	}, [router, pathname])
+	}, [router, pathname, recheck, refreshSession])
 	useEffect(() => {
 		try {
 			setCompact(localStorage.getItem("femboy-ui-sidebar") === "compact")
@@ -212,9 +161,43 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	)
 	const current = NAV.find((entry) => active(pathname, entry.href))
 	const allowed = !current || nav.includes(current)
-	const results = nav.filter((entry) =>
-		matchesSearch(query, entry.label, entry.description, entry.group),
-	)
+	const go = (href: string) => {
+		setPalette(false)
+		router.push(href)
+	}
+	const results: Hit[] = [
+		...nav
+			.filter((entry) => matchesSearch(query, entry.label, entry.description, entry.group))
+			.map((entry) => ({ key: entry.href, label: entry.label, detail: entry.description, icon: entry.icon, run: () => go(entry.href) })),
+		...(admin && query.trim().length > 1 ? found : []).map((hit) => ({
+			key: hit.kind + hit.href + hit.label,
+			label: hit.label,
+			detail: hit.detail,
+			icon: HIT_ICONS[hit.kind] ?? Search,
+			run: () => go(hit.href),
+		})),
+		...[
+			{ key: "theme", label: dark ? "Switch to light" : "Switch to dark", detail: "Theme", icon: dark ? Sun : Moon, run: () => { setPalette(false); setTheme(dark ? "light" : "dark") } },
+			{ key: "leave", label: "Sign out", detail: "End this session", icon: LogOut, run: () => { setPalette(false); void leave() } },
+		].filter((entry) => matchesSearch(query, entry.label, entry.detail)),
+	]
+	useEffect(() => {
+		const q = query.trim()
+		if (!palette || !admin || q.length < 2) {
+			setFound([])
+			return
+		}
+		const controller = new AbortController()
+		const timer = setTimeout(() => {
+			api.get<{ results: typeof found }>("/api/admin/search?q=" + encodeURIComponent(q), controller.signal)
+				.then((body) => setFound(body.results))
+				.catch(() => undefined)
+		}, 220)
+		return () => {
+			clearTimeout(timer)
+			controller.abort()
+		}
+	}, [palette, admin, query])
 	useEffect(() => {
 		if (palette)
 			document
@@ -254,7 +237,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 				<Link
 					href="/console"
 					className="sidebar-brand"
-					aria-label="femboy api home"
+					aria-label={siteName + " console home"}
 				>
 					<Brand compact={compact && !mobile} />
 				</Link>
@@ -288,28 +271,21 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 					)}
 				</nav>
 				<div className="sidebar-foot">
-					<Link href="/console/docs" className="sidebar-help" style={{ position: "relative" }}>
-						<Cat className="cat-on-sidebar" pose="loaf" color="grey" />
-						<BookOpen size={18} />
-						<span className="nav-copy">
-							API reference
-							<small>
-								Endpoints and examples <ArrowRight size={13} />
-							</small>
-						</span>
-					</Link>
+					<Cat className="cat-on-sidebar" pose="loaf" color="grey" />
 					<div className="who">
-						<span className="avatar">
-							{(user?.username ?? "?").slice(0, 1).toUpperCase()}
-						</span>
-						<span className="nav-copy">
-							<span className="who-name">
-								{user?.displayName || user?.username || "Signing in…"}
+						<Link href="/console/account" className="who-link" title="My account">
+							<span className="avatar">
+								{[...(user?.displayName || user?.username || "?")][0].toUpperCase()}
 							</span>
-							<span className="who-role">
-								{user?.role ?? "Checking session"}
+							<span className="nav-copy">
+								<span className="who-name">
+									{user?.displayName || user?.username || "Signing in…"}
+								</span>
+								<span className="who-role">
+									{user ? `${user.role} · ${formatUsd((user.quota ?? 0) / (user.quotaPerUnit || 500_000))}` : "Checking session"}
+								</span>
 							</span>
-						</span>
+						</Link>
 						<button
 							className="icon-btn nav-copy"
 							type="button"
@@ -327,6 +303,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	}
 	return (
 		<SessionContext.Provider value={user}>
+		<SessionRefreshContext.Provider value={refreshSession}>
 			<div className={"shell" + (compact ? " shell-compact" : "")}>
 				<a className="skip-link" href="#main-content">
 					Skip to content
@@ -338,7 +315,10 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 					onClose={() => setMobile(false)}
 					className="mobile-navigation"
 				>
-					<div className="mobile-sidebar">{navigation()}</div>
+					<div className="mobile-sidebar">
+						{navigation()}
+						<ThemePicker />
+					</div>
 				</Dialog>
 				<div className="main">
 					<header className="topbar">
@@ -364,7 +344,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 								<Menu size={21} />
 							</button>
 							<div className="breadcrumbs">
-								<span>Workspace</span>
+								<span>{current?.group ?? "Workspace"}</span>
 								<ChevronRight size={14} />
 								<strong>{current?.label ?? "Console"}</strong>
 							</div>
@@ -382,16 +362,9 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 							>
 								<Search size={17} />
 								<span>Quick search…</span>
-								<kbd>⌘ K</kbd>
+								<kbd>{apple ? "⌘ K" : "Ctrl K"}</kbd>
 							</button>
 							<ThemePicker />
-							<Link
-								href="/console/docs"
-								className="icon-btn help-button"
-								aria-label="API reference"
-							>
-								<BookOpen size={19} />
-							</Link>
 						</div>
 					</header>
 					<main id="main-content" className="content" tabIndex={-1}>
@@ -399,6 +372,11 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 							<p role="alert" className="auth-error">
 								{logoutError}
 							</p>
+						) : null}
+						{offline ? (
+							<div className="offline-note" role="status">
+								{offline} Trying again…
+							</div>
 						) : null}
 						{!checked ? (
 							<div className="session-loading" role="status">
@@ -417,22 +395,22 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 									height={524}
 									decoding="async"
 								/>
-								<h1>Elevated access required</h1>
+								<h1>This page is for admins</h1>
 								<p>
-									Your session is signed in as {user.role}. Ask a root
-									administrator if you need access.
+									You are signed in as {user.displayName || user.username}. Ask an
+									administrator if you need to get in here.
 								</p>
 								<Link className="btn btn-primary" href="/console">
 									Back to overview
 								</Link>
 							</div>
 						) : (
-							children
+							<div className="page" key={pathname}>{children}</div>
 						)}
 						<footer className="console-footer">
 							<span>
 								<HangerMark size={15} />
-								femboy api
+								{siteName}
 							</span>
 							<Link href="/console/docs">
 								Developer reference <ArrowRight size={13} />
@@ -451,7 +429,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 						<input
 							ref={searchRef}
 							aria-label="Search pages and actions"
-							placeholder="Search pages and actions…"
+							placeholder={admin ? "Pages, people, keys, channels…" : "Pages and actions…"}
 							value={query}
 							onChange={(event) => {
 								setQuery(event.target.value)
@@ -470,8 +448,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 								}
 								if (event.key === "Enter" && results[selected]) {
 									event.preventDefault()
-									setPalette(false)
-									router.push(results[selected].href)
+									results[selected].run()
 								}
 							}}
 						/>
@@ -481,7 +458,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 							results.map((entry, index) => (
 								<button
 									id={"command-item-" + index}
-									key={entry.href}
+									key={entry.key}
 									type="button"
 									className={
 										selected === index
@@ -489,22 +466,19 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 											: "command-result"
 									}
 									onFocus={() => setSelected(index)}
-									onClick={() => {
-										setPalette(false)
-										router.push(entry.href)
-									}}
+									onClick={entry.run}
 								>
 									<entry.icon size={20} />
 									<span>
 										<strong>{entry.label}</strong>
-										<small>{entry.description}</small>
+										<small>{entry.detail}</small>
 									</span>
 									<ArrowRight size={16} />
 								</button>
 							))
 						) : (
 							<div className="empty">
-								No matching pages. Try “keys”, “usage”, or “deployment”.
+								Nothing matches “{query}”.
 							</div>
 						)}
 					</div>
@@ -514,6 +488,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 					</div>
 				</Dialog>
 			</div>
+		</SessionRefreshContext.Provider>
 		</SessionContext.Provider>
 	)
 }
