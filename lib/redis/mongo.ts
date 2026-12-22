@@ -30,6 +30,12 @@ const VALUE_COMMANDS = new Set([
 	"ZADD", "ZCARD", "ZREM", "ZREMRANGEBYSCORE", "ZRANGE",
 ])
 const READ_COMMANDS = new Set(["GET", "HGET", "HMGET", "HGETALL", "ZCARD", "ZRANGE"])
+/**
+ * Commands that touch exactly one document and change nothing. One document
+ * is read atomically anyway, so a transaction only added round trips to the
+ * most frequent call there is. Lists stay out: they span two collections.
+ */
+const DIRECT_READS = new Set([...READ_COMMANDS, "TTL"])
 const LIST_COMMANDS = new Set(["RPUSH", "LPUSH", "LRANGE", "LLEN", "LTRIM", "LPOP"])
 
 type KeyDoc = {
@@ -61,13 +67,16 @@ function range(length: number, from: number, to: number): [number, number] {
 
 class TransactionCommands {
 	private db: Database
-	constructor(db: Database) { this.db = db }
+	private readOnly: boolean
+	constructor(db: Database, readOnly = false) { this.db = db; this.readOnly = readOnly }
 
 	private async load(key: string): Promise<KeyDoc | null> {
 		const keys = this.db.collection<KeyDoc>(COORDINATION_KEYS)
 		const record = await keys.findOne({ _id: key })
 		if (record?.expiresAt && new Date(record.expiresAt).getTime() <= Date.now()) {
-			await this.remove(key)
+			// Outside a transaction the row may have been replaced since it was
+			// read, so an expired value is ignored there and left to the TTL index.
+			if (!this.readOnly) await this.remove(key)
 			return null
 		}
 		return record
@@ -205,9 +214,14 @@ class TransactionCommands {
 export class MongoCoordinator implements RedisLike {
 	readonly kind = "mongo" as const
 
-	private async atomic<T>(work: (commands: TransactionCommands) => Promise<T>): Promise<T> {
+	private async database(): Promise<Database> {
 		const db = await getDb()
 		if (isProduction() && db.kind !== "mongo") throw new ConfigurationError("production coordination requires durable MongoDB")
+		return db
+	}
+
+	private async atomic<T>(work: (commands: TransactionCommands) => Promise<T>): Promise<T> {
+		const db = await this.database()
 		// Concurrent first inserts can raise duplicate-key rather than a labelled
 		// write conflict; retry the complete transaction, never a partial script.
 		for (let attempt = 0; ; attempt++) {
@@ -220,8 +234,11 @@ export class MongoCoordinator implements RedisLike {
 		}
 	}
 
-	command(args: Array<string | number>): Promise<unknown> {
-		return this.atomic((commands) => commands.command(args))
+	async command(args: Array<string | number>): Promise<unknown> {
+		if (DIRECT_READS.has(String(args[0]).toUpperCase())) {
+			return await new TransactionCommands(await this.database(), true).command(args)
+		}
+		return await this.atomic((commands) => commands.command(args))
 	}
 
 	pipeline(batch: Array<Array<string | number>>): Promise<unknown[]> {
