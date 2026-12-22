@@ -41,6 +41,12 @@ export const PREFERENCE_OPTIONS = {
 		["calm", "Sitting still"],
 		["off", "No cats"],
 	],
+	/** How much the device is asked to draw. See LITE_TEST below. */
+	effects: [
+		["auto", "Automatic"],
+		["full", "All of them"],
+		["lite", "Light"],
+	],
 	numbers: [
 		["full", "1,234,567"],
 		["compact", "1.2M"],
@@ -66,10 +72,27 @@ export const DEFAULT_PREFERENCES: Preferences = {
 	corners: "round",
 	motion: "full",
 	cats: "lively",
+	effects: "auto",
 	numbers: "full",
 	dates: "local",
 	stitching: "on",
 }
+
+/** Set for the tab once a device has been measured dropping frames. */
+export const SLOW_KEY = "femboy-ui-slow"
+
+/**
+ * Whether "Automatic" should mean light effects here. An expression rather
+ * than a function because it also runs inline before first paint: little
+ * memory, few cores, a data-saving connection, or a tab that already
+ * measured itself dropping frames. Browsers that hide these numbers get the
+ * full effects until the measurement says otherwise.
+ */
+const LITE_TEST =
+	`(function(){var n=navigator,m=n.deviceMemory||8,c=n.hardwareConcurrency||8;` +
+	`try{if(sessionStorage.getItem('${SLOW_KEY}'))return true}catch(e){}` +
+	`return m<=2||c<=2||(m<=4&&c<=4)||!!(n.connection&&n.connection.saveData)})()`
+const APPLY_LITE = `d.lite=d.effects==='lite'||(d.effects==='auto'&&${LITE_TEST})?'on':'off'`
 
 /**
  * The pre-hydration script body. Kept next to the whitelist so the two cannot
@@ -78,7 +101,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
  */
 export const PREFERENCES_BOOT_SCRIPT = `try{var p=JSON.parse(localStorage.getItem('${PREFERENCES_KEY}')||'{}')}catch(e){p={}}var a=${JSON.stringify(
 	Object.fromEntries(Object.entries(PREFERENCE_OPTIONS).map(([name, options]) => [name, options.map(([key]) => key)])),
-)},f=${JSON.stringify(DEFAULT_PREFERENCES)},d=document.documentElement.dataset;for(var k in a){d[k]=p&&a[k].indexOf(p[k])>=0?p[k]:f[k]}`
+)},f=${JSON.stringify(DEFAULT_PREFERENCES)},d=document.documentElement.dataset;for(var k in a){d[k]=p&&a[k].indexOf(p[k])>=0?p[k]:f[k]}${APPLY_LITE}`
 
 /**
  * Boot script with operator defaults (Site settings) for visitors who have
@@ -103,6 +126,7 @@ export function preferencesBootScript(defaults: { theme?: string; accent?: strin
 		`document.documentElement.dataset.theme=t==='light'||t==='dark'||t==='system'?t:${json(theme)};` +
 		`try{var p=JSON.parse(localStorage.getItem('${PREFERENCES_KEY}')||'{}')}catch(e){p={}}` +
 		`var a=${json(allowed)},f=${json(fallback)},d=document.documentElement.dataset;` +
-		`for(var k in a){d[k]=p&&a[k].indexOf(p[k])>=0?p[k]:f[k]}`
+		`for(var k in a){d[k]=p&&a[k].indexOf(p[k])>=0?p[k]:f[k]}` +
+		APPLY_LITE
 	)
 }

@@ -19,6 +19,7 @@ import {
 	DEFAULT_PREFERENCES,
 	PREFERENCE_OPTIONS,
 	PREFERENCES_KEY,
+	SLOW_KEY,
 } from "../../lib/console/preferences.ts"
 import type { PreferenceName, Preferences } from "../../lib/console/preferences.ts"
 
@@ -53,9 +54,60 @@ function load(): Preferences {
 	return current
 }
 
+/** The same test the boot script runs; see lib/console/preferences.ts. */
+function weakDevice(): boolean {
+	const nav = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean } }
+	const memory = nav.deviceMemory ?? 8, cores = nav.hardwareConcurrency ?? 8
+	try {
+		if (sessionStorage.getItem(SLOW_KEY)) return true
+	} catch {
+		/* storage may be blocked */
+	}
+	return memory <= 2 || cores <= 2 || (memory <= 4 && cores <= 4) || Boolean(nav.connection?.saveData)
+}
+
 export function applyPreferences(prefs: Preferences): void {
 	const root = document.documentElement
 	for (const [name, value] of Object.entries(prefs)) root.dataset[name] = value
+	root.dataset.lite = prefs.effects === "lite" || (prefs.effects === "auto" && weakDevice()) ? "on" : "off"
+}
+
+/**
+ * Specs lie (a throttled laptop still reports eight cores), so "Automatic"
+ * also measures: 45 frames once the page has settled. If the typical frame
+ * takes longer than 30 ms, this tab switches to light effects.
+ */
+export function measureEffects(): () => void {
+	const root = document.documentElement
+	if (root.dataset.effects !== "auto" || root.dataset.lite === "on") return () => {}
+	let frame = 0
+	const timer = setTimeout(() => {
+		const gaps: number[] = []
+		let last = 0
+		const step = (now: number) => {
+			if (document.hidden) return
+			if (last) gaps.push(now - last)
+			last = now
+			if (gaps.length < 45) {
+				frame = requestAnimationFrame(step)
+				return
+			}
+			gaps.sort((left, right) => left - right)
+			if (gaps[22] > 30 && root.dataset.effects === "auto") {
+				root.dataset.lite = "on"
+				try {
+					sessionStorage.setItem(SLOW_KEY, "1")
+				} catch {
+					/* measured again on the next page instead */
+				}
+			}
+		}
+		frame = requestAnimationFrame(step)
+	}, 2500)
+	return () => {
+		clearTimeout(timer)
+		cancelAnimationFrame(frame)
+	}
 }
 
 export function setPreference<K extends PreferenceName>(name: K, value: Preferences[K]): void {
