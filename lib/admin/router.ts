@@ -12,13 +12,16 @@
  */
 
 import { errorResponse, jsonResponse } from "../http/respond.ts"
-import { forbidden, notFound } from "../http/errors.ts"
+import { forbidden, invalidRequest, notFound } from "../http/errors.ts"
 import type { UserDoc } from "../db/types.ts"
-import { healthCheck } from "../cron/jobs.ts"
+import { healthCheck, probeChannel } from "../cron/jobs.ts"
 import { recordAudit } from "./audit.ts"
 import {
+	channelMonth,
 	consoleOverview,
+	countRedemptionCodes,
 	createRedemptionBatch,
+	deleteGroupRatio,
 	deleteMapping,
 	deletePricing,
 	listAudit,
@@ -29,6 +32,9 @@ import {
 	listSettings,
 	listUsage,
 	redeemCode,
+	revokeRedemptionCodes,
+	searchConsole,
+	servedModels,
 	setSetting,
 	upsertGroupRatio,
 	upsertMapping,
@@ -38,12 +44,25 @@ import {
 import { pagination, readAdminBody, requireAdmin } from "./guard.ts"
 import type { AdminContext } from "./guard.ts"
 import {
+	accountOverview,
+	changeOwnPassword,
+	createOwnKey,
+	deleteOwnKey,
+	renameOwnKey,
+	rotateOwnKey,
+} from "./me.ts"
+import {
+	adjustBalance,
+	countTokens,
+	countUsers,
 	createChannel,
 	createToken,
 	createUser,
 	deleteChannel,
 	deleteToken,
+	getChannel,
 	getUser,
+	keyCounts,
 	listChannels,
 	listTokens,
 	listUsers,
@@ -54,9 +73,13 @@ import {
 	updateChannel,
 	updateToken,
 	updateUser,
+	usernames,
 	userView,
 } from "./store.ts"
 import { getToken } from "./store.ts"
+import { config } from "../config/env.ts"
+import { channels, tokens } from "../db/index.ts"
+import { builtinPrices } from "../pricing/index.ts"
 import { getSiteSettings, normalizeSiteSettings, updateSiteSettings } from "../site/settings.ts"
 
 function ok(body: unknown, context: AdminContext, status = 200): Response {
@@ -92,14 +115,56 @@ function assertCanManageUser(context: AdminContext, target?: UserDoc, nextRole?:
 	}
 }
 
+/** Editing your own role or status is how people lock themselves out. */
+function assertNotSelf(context: AdminContext, id: string, patch: Record<string, unknown>): void {
+	if (id !== context.userId) return
+	if (patch.role !== undefined && patch.role !== context.role) throw forbidden("you cannot change your own role")
+	if (patch.status !== undefined && patch.status !== "enabled") throw forbidden("you cannot disable or delete your own account")
+}
+
+const MAX_BULK = 200
+
+/** The same change for several accounts. Reports per account; never all-or-nothing. */
+async function bulkUsers(context: AdminContext, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+	const ids = Array.isArray(body.ids) ? [...new Set(body.ids.filter((id): id is string => typeof id === "string"))] : []
+	if (ids.length === 0 || ids.length > MAX_BULK) throw invalidRequest(`choose between 1 and ${MAX_BULK} accounts`, "ids")
+	const action = String(body.action ?? "")
+	const patch: Record<string, unknown> =
+		action === "enable" ? { status: "enabled" }
+			: action === "disable" ? { status: "disabled" }
+				: action === "group" ? { group: body.group }
+					: {}
+	if (action !== "credit" && Object.keys(patch).length === 0) {
+		throw invalidRequest("action must be enable, disable, group or credit", "action")
+	}
+	const failed: Array<{ id: string; message: string }> = []
+	let done = 0
+	for (const id of ids) {
+		try {
+			assertCanManageUser(context, await getUser(id))
+			assertNotSelf(context, id, patch)
+			if (action === "credit") await adjustBalance(id, body.amount)
+			else await updateUser(id, patch)
+			await audit(context, action === "credit" ? "user.balance" : "user.update", "user", id, {
+				bulk: true,
+				...(action === "credit" ? { delta: body.amount } : patch),
+			})
+			done += 1
+		} catch (error) {
+			failed.push({ id, message: error instanceof Error ? error.message : "failed" })
+		}
+	}
+	return { done, failed }
+}
+
 export async function handleAdminRequest(req: Request, segments: string[]): Promise<Response> {
 	const url = new URL(req.url)
 	const method = req.method.toUpperCase()
-	const [head = "", second = "", third = ""] = segments
+	const [head = "", second = "", third = "", fourth = ""] = segments
 
-	// `redeem` is the one endpoint here an ordinary user may call: it spends a
-	// code against their own account and cannot name a different one.
-	const minimum = head === "redeem" ? "user" : "admin"
+	// `redeem` and `me` are the only endpoints an ordinary user may call. Both
+	// act on the caller's own account and cannot name a different one.
+	const minimum = head === "redeem" || head === "me" ? "user" : "admin"
 
 	let context: AdminContext
 	try {
@@ -111,6 +176,7 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 	try {
 		const body = await readAdminBody(req)
 		const { limit, skip } = pagination(url)
+		const param = (name: string) => url.searchParams.get(name) || undefined
 
 		switch (head) {
 			case "":
@@ -130,9 +196,71 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 				)
 			}
 
+			case "me": {
+				if (!second && method === "GET") return ok(await accountOverview(context), context)
+				if (second === "password" && method === "POST") {
+					await changeOwnPassword(context, body)
+					await audit(context, "user.password.change", "user", context.userId)
+					return ok({ saved: true }, context)
+				}
+				if (second === "keys" && !third && method === "POST") {
+					const created = await createOwnKey(context, body)
+					await audit(context, "token.create", "token", created.token._id, { own: true })
+					return ok({ token: created.token, key: created.key }, context, 201)
+				}
+				if (second === "keys" && third) {
+					if (fourth === "rotate" && method === "POST") {
+						const rotated = await rotateOwnKey(context, third)
+						await audit(context, "token.rotate", "token", third, { own: true })
+						return ok({ token: rotated.token, key: rotated.key }, context)
+					}
+					if (!fourth && method === "PATCH") {
+						const token = await renameOwnKey(context, third, body)
+						await audit(context, "token.update", "token", third, { own: true, name: token.name })
+						return ok({ token }, context)
+					}
+					if (!fourth && method === "DELETE") {
+						await deleteOwnKey(context, third)
+						await audit(context, "token.delete", "token", third, { own: true })
+						return ok({ deleted: true }, context)
+					}
+				}
+				break
+			}
+
+			case "search": {
+				if (method === "GET") return ok({ results: await searchConsole(param("q") ?? "") }, context)
+				break
+			}
+
+			case "models": {
+				if (method === "GET") return ok({ models: await servedModels() }, context)
+				break
+			}
+
 			// ---------------------------------------------------------------
 			case "users": {
-				if (!second && method === "GET") return ok({ users: (await listUsers({ limit, skip })).map(userView) }, context)
+				if (!second && method === "GET") {
+					const query = { q: param("q"), role: param("role"), status: param("status"), group: param("group"), sort: param("sort") }
+					const [rows, total] = await Promise.all([listUsers({ ...query, limit, skip }), countUsers(query)])
+					const keys = await keyCounts(rows.map((row) => row._id))
+					return ok({ users: rows.map((row) => ({ ...userView(row), keys: keys[row._id] ?? 0 })), total, quotaPerUnit: config.quotaPerUnit }, context)
+				}
+				if (second === "bulk" && !third && method === "POST") return ok(await bulkUsers(context, body), context)
+				if (second && third === "balance" && method === "POST") {
+					assertCanManageUser(context, await getUser(second))
+					const user = await adjustBalance(second, body.delta)
+					await audit(context, "user.balance", "user", second, { delta: body.delta, balance: user.quota, note: body.note })
+					return ok({ user: userView(user) }, context)
+				}
+				if (second && !third && method === "DELETE") {
+					assertCanManageUser(context, await getUser(second))
+					assertNotSelf(context, second, { status: "deleted" })
+					// Kept, not erased: usage, audit rows and codes still point at it.
+					await updateUser(second, { status: "deleted" })
+					await audit(context, "user.delete", "user", second)
+					return ok({ deleted: true }, context)
+				}
 				if (!second && method === "POST") {
 					assertCanManageUser(context, undefined, body.role)
 					const user = await createUser(body)
@@ -149,6 +277,7 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 				if (second && method === "GET") return ok({ user: userView(await getUser(second)) }, context)
 				if (second && (method === "PATCH" || method === "PUT")) {
 					assertCanManageUser(context, await getUser(second), body.role)
+					assertNotSelf(context, second, body)
 					const user = await updateUser(second, body)
 					await audit(context, "user.update", "user", second, body)
 					return ok({ user: userView(user) }, context)
@@ -159,8 +288,13 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 			// ---------------------------------------------------------------
 			case "tokens": {
 				if (!second && method === "GET") {
-					const userId = url.searchParams.get("userId") ?? undefined
-					return ok({ tokens: await listTokens(userId, { limit, skip }) }, context)
+					const query = { q: param("q"), status: param("status") }
+					const [rows, total] = await Promise.all([
+						listTokens(param("userId"), { ...query, limit, skip }),
+						countTokens(param("userId"), query),
+					])
+					const owners = await usernames(rows.map((row) => row.userId))
+					return ok({ tokens: rows.map((row) => ({ ...row, owner: owners[row.userId] })), total, quotaPerUnit: config.quotaPerUnit }, context)
 				}
 				if (!second && method === "POST") {
 					assertCanManageUser(context, await getUser(String(body.userId ?? "")))
@@ -204,8 +338,22 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 					await audit(context, "channel.test", "channel", "*")
 					return ok(report, context)
 				}
+				if (second && third === "test" && method === "POST") {
+					const result = await probeChannel(await getChannel(second))
+					await audit(context, "channel.test", "channel", second, { ok: result.ok })
+					return ok({ result }, context)
+				}
 				if (!second && method === "GET") {
-					return ok({ channels: await listChannels({ limit, skip }) }, context)
+					const [rows, total, month] = await Promise.all([
+						listChannels({ limit, skip }),
+						(await channels()).countDocuments({}),
+						channelMonth().catch(() => ({}) as Awaited<ReturnType<typeof channelMonth>>),
+					])
+					return ok({
+						channels: rows.map((row) => ({ ...row, month: month[row._id] ?? { requests: 0, errors: 0, quota: 0 } })),
+						total,
+						quotaPerUnit: config.quotaPerUnit,
+					}, context)
 				}
 				if (!second && method === "POST") {
 					const channel = await createChannel(body)
@@ -234,7 +382,9 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 
 			// ---------------------------------------------------------------
 			case "pricing": {
-				if (!second && method === "GET") return ok({ pricing: await listPricing() }, context)
+				if (!second && method === "GET") {
+					return ok({ pricing: await listPricing(), builtin: builtinPrices(), quotaPerUnit: config.quotaPerUnit, models: await servedModels() }, context)
+				}
 				if (!second && (method === "POST" || method === "PUT")) {
 					const row = await upsertPricing(body)
 					await audit(context, "pricing.upsert", "pricing", row._id, body)
@@ -267,6 +417,11 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 			// ---------------------------------------------------------------
 			case "group-ratios": {
 				if (method === "GET") return ok({ groupRatios: await listGroupRatios() }, context)
+				if (second && method === "DELETE") {
+					await deleteGroupRatio(decodeURIComponent(second))
+					await audit(context, "groupRatio.delete", "groupRatio", second)
+					return ok({ deleted: true }, context)
+				}
 				if (method === "POST" || method === "PUT") {
 					const row = await upsertGroupRatio(body)
 					await audit(context, "groupRatio.upsert", "groupRatio", row._id, body)
@@ -278,7 +433,18 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 			// ---------------------------------------------------------------
 			case "redemption": {
 				if (method === "GET") {
-					return ok({ codes: await listRedemptionCodes(second || undefined) }, context)
+					const query = { batchId: second || param("batch"), status: param("status") }
+					const [rows, total] = await Promise.all([
+						listRedemptionCodes({ ...query, limit, skip }),
+						countRedemptionCodes(query),
+					])
+					const people = await usernames(rows.map((row) => row.usedBy))
+					return ok({ codes: rows.map((row) => ({ ...row, usedByName: row.usedBy ? people[row.usedBy] : undefined })), total, quotaPerUnit: config.quotaPerUnit }, context)
+				}
+				if (method === "DELETE" && second) {
+					const revoked = await revokeRedemptionCodes(second === "batch" ? { batchId: third } : { id: second })
+					await audit(context, "redemption.revoke", "redemption", second === "batch" ? third : second, { revoked })
+					return ok({ revoked }, context)
 				}
 				if (method === "POST") {
 					const expiresAt = body.expiresAt ? new Date(String(body.expiresAt)) : null
@@ -325,21 +491,29 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 			case "usage": {
 				if (method === "GET") {
 					if (second === "summary") {
-						const bucket = url.searchParams.get("bucket") ?? undefined
-						return ok({ summary: await usageSummary(bucket || undefined) }, context)
+						const summary = await usageSummary(param("bucket"))
+						const people = await usernames(summary.topUsers.map((user) => user.id))
+						for (const user of summary.topUsers) user.name = people[user.id]
+						return ok({ summary, quotaPerUnit: config.quotaPerUnit }, context)
 					}
+					const usage = await listUsage({
+						userId: param("userId"),
+						tokenId: param("tokenId"),
+						channelId: param("channelId"),
+						model: param("model"),
+						status: param("status"),
+						requestId: param("requestId"),
+						bucket: param("bucket"),
+						limit,
+						skip,
+					})
+					const lanes = await (await channels()).find({}, { limit: 200 })
 					return ok(
 						{
-							usage: await listUsage({
-								userId: url.searchParams.get("userId") ?? undefined,
-								tokenId: url.searchParams.get("tokenId") ?? undefined,
-								channelId: url.searchParams.get("channelId") ?? undefined,
-								model: url.searchParams.get("model") ?? undefined,
-								status: url.searchParams.get("status") ?? undefined,
-								bucket: url.searchParams.get("bucket") ?? undefined,
-								limit,
-								skip,
-							}),
+							usage,
+							quotaPerUnit: config.quotaPerUnit,
+							users: await usernames(usage.map((row) => row.userId)),
+							channels: Object.fromEntries(lanes.map((channel) => [channel._id, channel.name])),
 						},
 						context,
 					)
@@ -368,7 +542,20 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 			}
 
 			case "audit": {
-				if (method === "GET") return ok({ audit: await listAudit({ limit, skip }) }, context)
+				if (method === "GET") {
+					const rows = await listAudit({ limit, skip, action: param("action"), actorId: param("actorId"), targetId: param("targetId") })
+					const people = await usernames([
+						...rows.map((row) => row.actorId),
+						...rows.filter((row) => row.targetType === "user").map((row) => row.targetId),
+					])
+					// Channels and keys go by name too, for as long as they exist.
+					const targets = (type: string) => [...new Set(rows.filter((row) => row.targetType === type).map((row) => row.targetId))]
+					const named = [
+						...(await (await channels()).find({ _id: { $in: targets("channel") } }, { limit: 200 })),
+						...(await (await tokens()).find({ _id: { $in: targets("token") } }, { limit: 200 })),
+					]
+					return ok({ audit: rows, names: { ...people, ...Object.fromEntries(named.map((row) => [row._id, row.name])) }, quotaPerUnit: config.quotaPerUnit }, context)
+				}
 				break
 			}
 		}

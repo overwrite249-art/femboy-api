@@ -20,7 +20,7 @@ import { Cat, CatRoute, PeekingCat } from "./components/cats.tsx";
 export async function generateMetadata() {
   const site = await getSiteSettings();
   return {
-    title: { absolute: `${site.branding.siteName} — ${site.branding.heroLine1} ${site.branding.heroLine2}`.trim() },
+    title: { absolute: `${site.branding.siteName} · ${site.branding.heroLine1} ${site.branding.heroLine2}`.trim() },
     description:
       "A self-hosted AI gateway for OpenAI, Anthropic, Gemini and compatible providers. Route requests, issue scoped keys and track quota on your own Vercel and MongoDB deployment.",
   };
@@ -157,12 +157,18 @@ export const dynamic = "force-dynamic";
 export default async function LandingPage() {
   const site = await getSiteSettings();
   const repository = site.branding.repositoryUrl || DEFAULT_REPOSITORY;
+  const links: Array<readonly [string, string]> = [
+    ...(site.landing.showRoutingDemo ? [["Routing", "/#routing"] as const] : []),
+    ...(site.landing.showSdkSamples ? [["Integration", "/#integration"] as const] : []),
+    ["Deployment", "/setup"],
+    ...(site.landing.showFaq ? [["Questions", "/#questions"] as const] : []),
+  ];
   return (
     <div className={styles.site}>
       <a className="skip-link" href="#landing-content">
         Skip to content
       </a>
-      <LandingNavigation />
+      <LandingNavigation links={links} repository={repository} />
       <main id="landing-content" tabIndex={-1}>
         <section className={styles.hero} aria-labelledby="hero-title">
           <span className={styles.heroRail} aria-hidden="true" />
@@ -483,7 +489,7 @@ export default async function LandingPage() {
               make it your gateway.
             </h2>
             <div className={styles.heroActions} style={{ position: "relative" }}>
-              <CatRoute route="buttons" className="cat-on-buttons" color="cream" delay={2} />
+              <CatRoute along="a" className="cat-on-buttons" color="cream" height={56} />
               <Link href="/console" className={styles.primaryButton}>
                 Open console
                 <ArrowRight size={18} />

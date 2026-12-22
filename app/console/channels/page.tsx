@@ -1,29 +1,30 @@
 "use client"
-
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
-
-import { api } from "../api.ts"
-import { Boxes, Plus, ShieldCheck, FlaskConical, SearchX } from "lucide-react"
-import { useConfirm, useToast } from "../../components/interface.tsx"
+import { ArrowDown, ArrowUp, FlaskConical, KeyRound, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react"
+import { Dialog, useConfirm, useToast } from "../../components/interface.tsx"
 import { matchesSearch } from "../../../lib/console/client-utils.ts"
-import {
-	Empty,
-	PageHeader,
-	Pagination,
-	RefreshButton,
-	SearchInput,
-	StatCard,
-} from "../ui.tsx"
+import { api, messageOf } from "../api.ts"
 import {
 	Callout,
+	Chips,
+	DataTable,
+	Empty,
 	ErrorNote,
 	Loading,
+	Money,
+	PageHeader,
 	Panel,
 	Pill,
+	RefreshButton,
+	SearchInput,
+	Segmented,
+	Switch,
 	formatNumber,
-	statusTone,
+	formatPercent,
+	splitList,
 	useApi,
+	useParam,
 } from "../ui.tsx"
 
 type Channel = {
@@ -36,220 +37,181 @@ type Channel = {
 	weight: number
 	groups?: string[]
 	models?: string[]
-	keyCount?: number
+	modelMapping?: Record<string, string>
+	testModel?: string
+	keyCount: number
 	autoDisabled?: boolean
 	failCount?: number
+	month: { requests: number; errors: number; quota: number }
+}
+type Probe = { channelId: string; name: string; ok: boolean; model?: string; elapsedMs?: number; detail?: string }
+
+const CHAT = ["openai", "anthropic", "gemini", "openrouter", "azure", "vertex", "deepseek", "xai", "mistral", "groq", "cohere", "moonshot", "qwen", "zhipu", "baidu", "ollama"]
+const MEDIA = ["midjourney", "suno", "kling", "jimeng", "vidu", "dify", "video"]
+const PRESETS: Record<string, { url: string; models: string }> = {
+	openai: { url: "https://api.openai.com", models: "" },
+	anthropic: { url: "https://api.anthropic.com", models: "" },
+	gemini: { url: "https://generativelanguage.googleapis.com", models: "" },
+	openrouter: { url: "https://openrouter.ai/api", models: "" },
+	deepseek: { url: "https://api.deepseek.com", models: "deepseek-chat, deepseek-reasoner" },
+	groq: { url: "https://api.groq.com/openai", models: "" },
+	mistral: { url: "https://api.mistral.ai", models: "" },
+	xai: { url: "https://api.x.ai", models: "" },
 }
 
-function commaList(value: string): string[] {
-	return value
-		.split(",")
-		.map((part) => part.trim())
-		.filter((part) => part.length > 0)
+type Form = { id: string; name: string; type: string; baseUrl: string; models: string; groups: string; priority: string; weight: string; keys: string; mapping: string; testModel: string }
+const BLANK: Form = { id: "", name: "", type: "openai", baseUrl: PRESETS.openai.url, models: "", groups: "default", priority: "100", weight: "10", keys: "", mapping: "", testModel: "" }
+
+function toForm(channel: Channel): Form {
+	return {
+		id: channel._id,
+		name: channel.name,
+		type: channel.type,
+		baseUrl: channel.baseUrl,
+		models: (channel.models ?? []).join("\n"),
+		groups: (channel.groups ?? []).join(", "),
+		priority: String(channel.priority),
+		weight: String(channel.weight),
+		keys: "",
+		mapping: Object.entries(channel.modelMapping ?? {}).map(([from, to]) => `${from} = ${to}`).join("\n"),
+		testModel: channel.testModel ?? "",
+	}
 }
 
-function lineList(value: string): string[] {
-	return value
-		.split("\n")
-		.map((part) => part.trim())
-		.filter((part) => part.length > 0)
-}
-
-const EMPTY_FORM = {
-	name: "",
-	type: "openai",
-	baseUrl: "",
-	models: "",
-	groups: "default",
-	priority: "100",
-	weight: "0",
-	keys: "",
+/** "asked = sent" lines. Throws on a line that is not a pair. */
+function parseMapping(text: string): Record<string, string> {
+	const out: Record<string, string> = {}
+	for (const line of text.split("\n").map((part) => part.trim()).filter(Boolean)) {
+		const [from, to, extra] = line.split("=").map((part) => part.trim())
+		if (!from || !to || extra !== undefined) throw new Error(`"${line}" should look like: requested-name = provider-name`)
+		out[from] = to
+	}
+	return out
 }
 
 export default function ChannelsPage() {
-	const [page, setPage] = useState(0)
-	const list = useApi<{ channels: Channel[] }>(
-		`/api/admin/channels?limit=100&skip=${page * 100}`,
-	)
+	const list = useApi<{ channels: Channel[]; total: number; quotaPerUnit: number }>("/api/admin/channels?limit=200")
 	const confirm = useConfirm()
 	const notify = useToast()
-	const actionPending = useRef(false)
-	const [query, setQuery] = useState("")
-	const [status, setStatus] = useState("all")
-	const [provider, setProvider] = useState("all")
-	const [creating, setCreating] = useState(false)
-	useEffect(() => {
-		const hash = () => {
-			if (window.location.hash === "#create") setCreating(true)
-		}
-		hash()
-		window.addEventListener("hashchange", hash)
-		return () => window.removeEventListener("hashchange", hash)
-	}, [])
+	const [query, setQuery] = useParam("q")
+	const [state, setState] = useState<"all" | "on" | "off">("all")
+	const [form, setForm] = useState<Form | null>(null)
+	const [formError, setFormError] = useState("")
 	const [error, setError] = useState("")
 	const [busy, setBusy] = useState(false)
-	const [report, setReport] = useState<string>("")
-	const [form, setForm] = useState(EMPTY_FORM)
-	const [keysFor, setKeysFor] = useState("")
-	const [newKeys, setNewKeys] = useState("")
+	const [testing, setTesting] = useState<Set<string>>(new Set())
+	const [probes, setProbes] = useState<Record<string, Probe>>({})
 
-	async function run(action: () => Promise<unknown>) {
-		if (actionPending.current) return
-		actionPending.current = true
+	useEffect(() => {
+		const open = () => {
+			if (window.location.hash !== "#create") return
+			setForm(BLANK)
+			history.replaceState(null, "", window.location.pathname + window.location.search)
+		}
+		open()
+		window.addEventListener("hashchange", open)
+		return () => window.removeEventListener("hashchange", open)
+	}, [])
+
+	const all = list.data?.channels ?? []
+	const isOn = (channel: Channel) => channel.status === "enabled" && !channel.autoDisabled
+	const shown = all.filter((channel) =>
+		matchesSearch(query, channel.name, channel.type, channel.models, channel.baseUrl) &&
+		(state === "all" || isOn(channel) === (state === "on")),
+	)
+
+	async function run(action: () => Promise<unknown>, done: string, onError = setError) {
+		if (busy) return
 		setBusy(true)
-		setError("")
+		onError("")
 		try {
 			await action()
 			list.reload()
-			notify("Channel changes saved.")
+			if (done) notify(done)
 		} catch (cause) {
-			setError(
-				cause instanceof Error ? cause.message : "the request was refused",
-			)
+			onError(messageOf(cause))
 		} finally {
-			actionPending.current = false
 			setBusy(false)
 		}
 	}
-
-	function set(key: string, value: string) {
-		setForm((current) => ({ ...current, [key]: value }))
-	}
-
-	function create(event: FormEvent) {
+	function save(event: FormEvent) {
 		event.preventDefault()
+		if (!form) return
 		void run(async () => {
-			await api.post("/api/admin/channels", {
+			const keys = form.keys.split("\n").map((key) => key.trim()).filter(Boolean)
+			const body = {
 				name: form.name,
 				type: form.type,
 				baseUrl: form.baseUrl,
-				models: commaList(form.models),
-				groups: commaList(form.groups),
+				models: splitList(form.models),
+				groups: splitList(form.groups),
 				priority: Number(form.priority),
 				weight: Number(form.weight),
-				keys: lineList(form.keys),
-			})
-			setForm(EMPTY_FORM)
-			setCreating(false)
-		})
+				modelMapping: parseMapping(form.mapping),
+				testModel: form.testModel,
+			}
+			if (form.id) {
+				await api.patch("/api/admin/channels/" + form.id, body)
+				// Blank means "keep what is there": sealed keys cannot be shown.
+				if (keys.length) await api.post(`/api/admin/channels/${form.id}/keys`, { keys })
+			} else await api.post("/api/admin/channels", { ...body, keys })
+			setForm(null)
+		}, form.id ? "Channel saved." : "Channel connected.", setFormError)
 	}
-
-	async function toggle(channel: Channel) {
-		const next = channel.status === "enabled" ? "disabled" : "enabled"
-		if (
-			next === "disabled" &&
-			!(await confirm({
-				title: `Disable ${channel.name}?`,
-				description:
-					"New requests will no longer route through this channel. Other enabled channels may continue serving traffic.",
-				action: "Disable channel",
-			}))
-		)
-			return
-		void run(() =>
-			api.patch("/api/admin/channels/" + channel._id, { status: next }),
-		)
+	async function toggle(channel: Channel, on: boolean) {
+		if (!on && !all.some((other) => other._id !== channel._id && isOn(other))) {
+			if (!(await confirm({ title: `Turn off ${channel.name}?`, description: "It is the only channel that is on, so every model request will fail until you turn one back on.", action: "Turn off", danger: true }))) return
+		}
+		void run(() => api.patch("/api/admin/channels/" + channel._id, { status: on ? "enabled" : "disabled", ...(on ? {} : { autoDisabled: false }) }), `${channel.name} is ${on ? "on" : "off"}.`)
 	}
-
 	async function remove(channel: Channel) {
-		if (
-			!(await confirm({
-				title: `Delete ${channel.name}?`,
-				description:
-					"This removes the channel and its sealed provider keys. Existing usage records remain, but the connection cannot be recovered from this screen.",
-				action: "Delete channel",
-				danger: true,
-			}))
-		)
-			return
-		void run(() => api.remove("/api/admin/channels/" + channel._id))
-	}
-
-	async function replaceKeys(event: FormEvent) {
-		event.preventDefault()
-		if (
-			!(await confirm({
-				title: "Replace every provider key?",
-				description:
-					"The new list replaces all keys on this channel. Old keys cannot be displayed or recovered here. Requests will use the replacement list.",
-				action: "Replace keys",
-				danger: true,
-			}))
-		)
-			return
-		const id = keysFor
+		if (!(await confirm({ title: `Delete ${channel.name}?`, description: "The channel and its sealed provider keys are removed for good. Past usage stays in the log.", action: "Delete channel", danger: true }))) return
 		void run(async () => {
-			await api.post("/api/admin/channels/" + id + "/keys", {
-				keys: lineList(newKeys),
-			})
-			setNewKeys("")
-			setKeysFor("")
-		})
+			await api.remove("/api/admin/channels/" + channel._id)
+			setForm(null)
+		}, `${channel.name} deleted.`)
 	}
-
-	async function testAll() {
-		if (
-			!(await confirm({
-				title: "Probe provider channels?",
-				description:
-					"This sends real health-check requests to provider channels. Depending on the provider, probes can consume quota or incur charges.",
-				action: "Run health probes",
-			}))
-		)
-			return
+	/** Swaps places with the neighbour, so nothing else in the order moves. */
+	function move(channel: Channel, by: -1 | 1) {
+		const other = all[all.indexOf(channel) + by]
+		if (!other) return
+		const same = other.priority === channel.priority
 		void run(async () => {
-			const result = await api.post<Record<string, unknown>>(
-				"/api/admin/channels/test",
-			)
-			setReport(JSON.stringify(result, null, 2))
-		})
+			await api.patch("/api/admin/channels/" + channel._id, { priority: same ? Math.max(0, channel.priority - by) : other.priority })
+			if (!same) await api.patch("/api/admin/channels/" + other._id, { priority: channel.priority })
+		}, "")
 	}
-
-	const allChannels = list.data?.channels ?? []
-	const channels = allChannels.filter(
-		(channel) =>
-			matchesSearch(
-				query,
-				channel.name,
-				channel.type,
-				channel.models,
-				channel.baseUrl,
-			) &&
-			(provider === "all" || channel.type === provider) &&
-			(status === "all" ||
-				(channel.autoDisabled ? "auto-disabled" : channel.status) === status),
-	)
-	function preset(type: string, baseUrl: string) {
-		setForm((current) => ({
-			...current,
-			type,
-			baseUrl,
-			name: current.name || type + "-primary",
-		}))
+	async function test(targets: Channel[]) {
+		if (targets.length > 1 && !(await confirm({ title: `Test ${targets.length} channels?`, description: "Each gets one real request for a single token, which your providers may bill.", action: "Run tests" }))) return
+		setError("")
+		for (const channel of targets) {
+			setTesting((current) => new Set(current).add(channel._id))
+			void api.post<{ result: Probe }>(`/api/admin/channels/${channel._id}/test`)
+				.then(({ result }) => {
+					setProbes((current) => ({ ...current, [channel._id]: result }))
+					if (targets.length === 1) notify(result.ok ? `${channel.name} answered${result.elapsedMs ? ` in ${formatNumber(result.elapsedMs)} ms` : ""}.` : `${channel.name} failed: ${result.detail ?? "no answer"}`, result.ok ? "ok" : "bad")
+				})
+				.catch((cause) => setProbes((current) => ({ ...current, [channel._id]: { channelId: channel._id, name: channel.name, ok: false, detail: messageOf(cause) } })))
+				.finally(() => setTesting((current) => {
+					const next = new Set(current)
+					next.delete(channel._id)
+					return next
+				}))
+		}
 	}
-	function openCreate() {
-		setCreating(true)
-		setTimeout(
-			() =>
-				document.getElementById("create")?.scrollIntoView({ block: "start" }),
-			0,
-		)
-	}
+	const set = (patch: Partial<Form>) => setForm((current) => (current ? { ...current, ...patch } : current))
+	const editing = form?.id ? all.find((channel) => channel._id === form.id) : undefined
 
 	return (
 		<>
 			<PageHeader
-				eyebrow="Manage"
-				title="Provider channels"
-				description="Connect providers and control routing. Applications stay independent of any single model."
+				eyebrow="manage"
+				title="Channels"
+				description="Each channel is one provider account. Requests go to the highest one that is on and has the model; ties are shared by weight."
 				actions={
 					<>
 						<RefreshButton onClick={list.reload} loading={list.loading} />
-						<button
-							className="btn btn-primary"
-							type="button"
-							onClick={openCreate}
-						>
+						<button className="btn btn-primary" type="button" onClick={() => { setForm(BLANK); setFormError("") }}>
 							<Plus size={16} />
 							Add channel
 						</button>
@@ -257,452 +219,149 @@ export default function ChannelsPage() {
 				}
 			/>
 			<ErrorNote message={error || list.error} />
-
-			<section className="section">
-				<div className="section-head">
-					<h2 className="section-title">Provider channels</h2>
-					<span className="section-note">
-						Higher priority first · equal priority balances by weight
-					</span>
-					<button
-						className="btn btn-small"
-						type="button"
-						onClick={testAll}
-						disabled={busy || !allChannels.length}
-					>
-						<FlaskConical size={15} />
-						Test channels
+			<Panel>
+				<div className="toolbar">
+					<SearchInput value={query} onChange={setQuery} placeholder="Name, provider or model…" />
+					<Segmented label="Filter by state" value={state} onChange={setState} options={[["all", "All"], ["on", "On"], ["off", "Off"]]} />
+					<button className="btn" type="button" disabled={!all.some(isOn) || testing.size > 0} onClick={() => test(all.filter(isOn))}>
+						<FlaskConical size={16} />
+						Test all
 					</button>
 				</div>
-
-				<Panel>
-					<div className="toolbar">
-						<SearchInput
-							value={query}
-							onChange={setQuery}
-							placeholder="Search channels on this page…"
-						/>
-						<span className="filter-control">
-							<select
-								aria-label="Filter channel status"
-								value={status}
-								onChange={(event) => setStatus(event.target.value)}
-							>
-								<option value="all">All states</option>
-								<option value="enabled">Enabled</option>
-								<option value="disabled">Disabled</option>
-								<option value="auto-disabled">Auto-disabled</option>
-							</select>
-						</span>
-						<span className="filter-control">
-							<select
-								aria-label="Filter provider"
-								value={provider}
-								onChange={(event) => setProvider(event.target.value)}
-							>
-								<option value="all">All providers</option>
-								{Array.from(new Set(allChannels.map((channel) => channel.type)))
-									.sort()
-									.map((value) => (
-										<option key={value}>{value}</option>
-									))}
-							</select>
-						</span>
-					</div>
-					{list.loading && channels.length === 0 ? (
-						<Loading />
-					) : channels.length === 0 ? (
-						<Empty>
-							<h3>
-								{allChannels.length
-									? "No matching channels"
-									: "No channels configured"}
-							</h3>
-							<p>
-								{allChannels.length
-									? "Try a different search or reset your filters."
-									: "Add a channel to point the gateway at a provider account and its model list."}
-							</p>
-							{allChannels.length ? (
-								<button
-									className="btn btn-small"
-									type="button"
-									onClick={() => {
-										setQuery("")
-										setStatus("all")
-										setProvider("all")
-									}}
-								>
-									Clear filters
-								</button>
-							) : (
-								<button
-									className="btn btn-primary"
-									type="button"
-									onClick={openCreate}
-								>
-									<Plus size={16} />
-									Connect a provider
-								</button>
-							)}
-						</Empty>
-					) : (
-						<div
-							className="table-wrap"
-							role="region"
-							tabIndex={0}
-							aria-label="Channels table, scroll for more columns"
-						>
-							<table>
-								<thead>
-									<tr>
-										<th>Name</th>
-										<th>Provider</th>
-										<th className="hide-sm">Models</th>
-										<th className="num hide-sm">Priority</th>
-										<th className="num hide-sm">Weight</th>
-										<th className="num hide-sm">Keys</th>
-										<th>State</th>
-										<th>
-											<span className="sr-only">Actions</span>
-										</th>
-									</tr>
-								</thead>
-								<tbody>
-									{channels.map((channel) => (
-										<tr key={channel._id}>
-											<td>
-												{channel.name}
-												<div className="hint mono">{channel.baseUrl}</div>
-											</td>
-											<td className="mono">{channel.type}</td>
-											<td className="hide-sm hint">
-												{(channel.models ?? []).length === 0
-													? "any"
-													: (channel.models ?? []).join(", ")}
-											</td>
-											<td className="num hide-sm">
-												{formatNumber(channel.priority)}
-											</td>
-											<td className="num hide-sm">
-												{formatNumber(channel.weight)}
-											</td>
-											<td className="num hide-sm">
-												{formatNumber(channel.keyCount ?? 0)}
-											</td>
-											<td>
-												<Pill
-													tone={
-														channel.autoDisabled
-															? "bad"
-															: statusTone(channel.status)
-													}
-													dot
-												>
-													{channel.autoDisabled
-														? "auto-disabled"
-														: channel.status}
-												</Pill>
-												{channel.failCount ? (
-													<div className="hint">
-														{formatNumber(channel.failCount)} fails
-													</div>
-												) : null}
-											</td>
-											<td className="num">
-												<button
-													className="btn btn-small"
-													type="button"
-													onClick={() => toggle(channel)}
-													disabled={busy}
-												>
-													{channel.status === "enabled" ? "Disable" : "Enable"}
-												</button>{" "}
-												<button
-													className="btn btn-small"
-													type="button"
-													onClick={() => {
-														setNewKeys("")
-														setKeysFor(channel._id)
-														setTimeout(
-															() => document.getElementById("newkeys")?.focus(),
-															0,
-														)
-													}}
-													disabled={busy}
-												>
-													Keys
-												</button>{" "}
-												<button
-													className="btn btn-small btn-danger"
-													type="button"
-													onClick={() => remove(channel)}
-													disabled={busy}
-												>
-													Delete
-												</button>
-											</td>
-										</tr>
-									))}
-								</tbody>
-							</table>
-						</div>
-					)}
-					<Pagination
-						page={page}
-						hasMore={allChannels.length === 100}
-						loading={list.loading}
-						count={channels.length}
-						onPage={setPage}
-					/>
-				</Panel>
-			</section>
-
-			{report ? (
-				<section className="section">
-					<Panel title="Test report" note="one probe per channel">
-						<pre className="code">{report}</pre>
-					</Panel>
-				</section>
-			) : null}
-
-			{keysFor ? (
-				<section className="section">
-					<Panel title="Replace keys" note={keysFor}>
-						<form className="form" onSubmit={replaceKeys}>
-							<div className="field field-wide">
-								<label htmlFor="newkeys">Keys, one per line</label>
-								<textarea
-									id="newkeys"
-									autoComplete="off"
-									spellCheck={false}
-									required
-									rows={4}
-									value={newKeys}
-									onChange={(event) => setNewKeys(event.target.value)}
-								/>
-								<span className="hint">
-									This replaces every key on the channel. Existing keys are
-									sealed and cannot be read back, so they cannot be merged.
+				{!list.data ? (
+					list.loading ? <Loading rows={5} /> : null
+				) : shown.length ? (
+					<DataTable
+						label="Channels, highest priority first"
+						rows={shown}
+						rowKey={(channel) => channel._id}
+						openLabel={(channel) => channel.name}
+						onOpen={(channel) => { setForm(toForm(channel)); setFormError("") }}
+						columns={[
+							{ key: "name", label: "Channel", render: (channel) => <><strong>{channel.name}</strong><span className="hint">{channel.type}</span></> },
+							{ key: "on", label: "On", render: (channel) => (
+								<div className="state-cell">
+									<Switch bare checked={isOn(channel)} disabled={busy} onChange={(on) => toggle(channel, on)} label={`${channel.name} is on`} />
+									{channel.autoDisabled ? <Pill tone="bad">switched off after {formatNumber(channel.failCount || 1)} fails</Pill> : null}
+								</div>
+							) },
+							{ key: "models", label: "Models", render: (channel) => <Chips items={channel.models ?? []} empty="Any model" /> },
+							{ key: "order", label: "Priority", num: true, render: (channel) => (
+								<span className="order-cell">
+									<span>{formatNumber(channel.priority)}<span className="hint">weight {channel.weight}</span></span>
+									{shown.length === all.length ? (
+										<span className="order-buttons">
+											<button type="button" aria-label={`Move ${channel.name} up`} disabled={busy || all[0] === channel} onClick={() => move(channel, -1)}><ArrowUp size={14} /></button>
+											<button type="button" aria-label={`Move ${channel.name} down`} disabled={busy || all.at(-1) === channel} onClick={() => move(channel, 1)}><ArrowDown size={14} /></button>
+										</span>
+									) : null}
 								</span>
-							</div>
-							<div className="form-foot">
-								<span className="hint">Written to the audit log.</span>
-								<button
-									className="btn"
-									type="button"
-									onClick={() => {
-										setKeysFor("")
-										setNewKeys("")
-									}}
-								>
-									Cancel
-								</button>
-								<button
-									className="btn btn-primary"
-									type="submit"
-									disabled={busy}
-								>
-									Replace
-								</button>
-							</div>
-						</form>
-					</Panel>
-				</section>
-			) : null}
+							) },
+							{ key: "month", label: "This month", num: true, render: (channel) => <><Money quota={channel.month.quota} per={list.data!.quotaPerUnit} /><span className="hint">{formatNumber(channel.month.requests)} requests{channel.month.errors ? `, ${formatPercent(channel.month.errors, channel.month.requests)} failed` : ""}</span></> },
+							{ key: "test", label: "", plain: true, num: true, render: (channel) => {
+								const probe = probes[channel._id]
+								return (
+									<div className="row-actions">
+										{probe && !testing.has(channel._id) ? <Pill tone={probe.ok ? "ok" : "bad"}><span title={probe.detail}>{probe.ok ? (probe.elapsedMs ? `${formatNumber(probe.elapsedMs)} ms` : "skipped") : probe.detail?.startsWith("status") ? probe.detail.slice(7) : "failed"}</span></Pill> : null}
+										<button className="btn btn-small" type="button" disabled={testing.has(channel._id)} onClick={() => test([channel])}>{testing.has(channel._id) ? "Testing…" : "Test"}</button>
+										<button className="icon-btn" type="button" title="Edit" aria-label={`Edit ${channel.name}`} onClick={() => { setForm(toForm(channel)); setFormError("") }}><Pencil size={16} /></button>
+									</div>
+								)
+							} },
+						]}
+					/>
+				) : (
+					<Empty spot={all.length ? "box" : "hanger"} cat={all.length ? "grey" : "ginger"}>
+						<h3>{all.length ? "Nothing matches" : "No channels yet"}</h3>
+						<p>{all.length ? "Try another search or show every state." : "Add your first provider account and list the models it serves."}</p>
+						{all.length ? (
+							<button className="btn btn-small" type="button" onClick={() => { setQuery(""); setState("all") }}>Clear filters</button>
+						) : (
+							<button className="btn btn-primary" type="button" onClick={() => setForm(BLANK)}><Plus size={16} />Connect a provider</button>
+						)}
+					</Empty>
+				)}
+			</Panel>
 
-			<section className="section create-anchor" id="create">
-				{creating ? (
-					<>
-						<div className="section-head">
-							<h2 className="section-title">Connect a new provider</h2>
-							<span className="section-note">
-								Provider credentials are encrypted before storage
-							</span>
-						</div>
-						<Panel>
-							<div
-								className="provider-presets"
-								role="group"
-								aria-label="Provider presets"
-							>
-								{[
-									["openai", "https://api.openai.com"],
-									["anthropic", "https://api.anthropic.com"],
-									["gemini", "https://generativelanguage.googleapis.com"],
-									["openrouter", "https://openrouter.ai/api"],
-								].map(([type, url]) => (
-									<button
-										className={
-											"btn btn-small" + (form.type === type ? " selected" : "")
-										}
-										type="button"
-										key={type}
-										onClick={() => preset(type, url)}
-										disabled={busy}
-									>
-										{type}
-									</button>
-								))}
-							</div>
-							<form className="form" onSubmit={create} autoComplete="off">
+			<Dialog open={Boolean(form)} title={form?.id ? "Edit channel" : "Add channel"} className="sheet" onClose={() => setForm(null)}>
+				{form ? (
+					<form onSubmit={save} autoComplete="off">
+						<div className="dialog-body">
+							<ErrorNote message={formError} />
+							{editing?.autoDisabled ? <Callout tone="warn">Switched off automatically after {formatNumber(editing.failCount || 1)} failures in a row. Fix the cause, test it, then turn it back on in the list.</Callout> : null}
+							{!form.id ? (
+								<div className="provider-presets" role="group" aria-label="Start from a provider">
+									{Object.keys(PRESETS).map((type) => (
+										<button key={type} type="button" className={"pref-choice"} aria-pressed={form.type === type} onClick={() => set({ type, baseUrl: PRESETS[type].url, models: form.models || PRESETS[type].models, name: !form.name || /^[a-z]+-primary$/.test(form.name) ? type + "-primary" : form.name })}>{type}</button>
+									))}
+								</div>
+							) : null}
+							<div className="form">
 								<div className="field">
-									<label htmlFor="name">Name</label>
-									<input
-										id="name"
-										value={form.name}
-										onChange={(event) => set("name", event.target.value)}
-										placeholder="openai-primary"
-										required
-									/>
+									<label htmlFor="ch-name">Name</label>
+									<input id="ch-name" value={form.name} required maxLength={120} placeholder="openai-primary" onChange={(event) => set({ name: event.target.value })} />
 								</div>
 								<div className="field">
-									<label htmlFor="type">Provider</label>
-									<select
-										id="type"
-										value={form.type}
-										onChange={(event) => set("type", event.target.value)}
-									>
-										<optgroup label="Chat providers">
-											<option value="openai">openai</option>
-											<option value="azure">azure</option>
-											<option value="anthropic">anthropic</option>
-											<option value="gemini">gemini</option>
-											<option value="vertex">vertex</option>
-											<option value="openrouter">openrouter</option>
-											<option value="deepseek">deepseek</option>
-											<option value="xai">xai</option>
-											<option value="mistral">mistral</option>
-											<option value="groq">groq</option>
-											<option value="cohere">cohere</option>
-											<option value="moonshot">moonshot</option>
-											<option value="qwen">qwen</option>
-											<option value="zhipu">zhipu</option>
-											<option value="baidu">baidu</option>
-											<option value="ollama">ollama</option>
-										</optgroup>
-										<optgroup label="Async media tasks">
-											<option value="midjourney">midjourney</option>
-											<option value="suno">suno</option>
-											<option value="kling">kling</option>
-											<option value="jimeng">jimeng</option>
-											<option value="vidu">vidu</option>
-											<option value="dify">dify</option>
-											<option value="video">video</option>
-										</optgroup>
+									<label htmlFor="ch-type">Provider</label>
+									<select id="ch-type" value={form.type} onChange={(event) => set({ type: event.target.value })}>
+										<optgroup label="Chat">{CHAT.map((value) => <option key={value}>{value}</option>)}</optgroup>
+										<optgroup label="Images, music and video">{MEDIA.map((value) => <option key={value}>{value}</option>)}</optgroup>
 									</select>
 								</div>
 								<div className="field field-wide">
-									<label htmlFor="baseUrl">Base URL</label>
-									<input
-										id="baseUrl"
-										type="url"
-										value={form.baseUrl}
-										onChange={(event) => set("baseUrl", event.target.value)}
-										placeholder="https://api.openai.com"
-										required
-									/>
-									<span className="hint">
-										Private addresses and link-local ranges are refused,
-										including via redirect.
-									</span>
-								</div>
-								<div className="field">
-									<label htmlFor="models">Models</label>
-									<input
-										id="models"
-										value={form.models}
-										onChange={(event) => set("models", event.target.value)}
-										placeholder="gpt-4o, gpt-4o-mini"
-									/>
-									<span className="hint">
-										Empty means this channel may serve any model.
-									</span>
-								</div>
-								<div className="field">
-									<label htmlFor="groups">Groups</label>
-									<input
-										id="groups"
-										value={form.groups}
-										onChange={(event) => set("groups", event.target.value)}
-									/>
-								</div>
-								<div className="field">
-									<label htmlFor="priority">Priority</label>
-									<input
-										id="priority"
-										type="number"
-										min={0}
-										max={1000000}
-										required
-										value={form.priority}
-										onChange={(event) => set("priority", event.target.value)}
-										inputMode="numeric"
-									/>
-								</div>
-								<div className="field">
-									<label htmlFor="weight">Weight</label>
-									<input
-										id="weight"
-										type="number"
-										min={0}
-										max={1000000}
-										required
-										value={form.weight}
-										onChange={(event) => set("weight", event.target.value)}
-										inputMode="numeric"
-									/>
-									<span className="hint">
-										A weight of 0 still receives traffic; the floor is 10.
-									</span>
+									<label htmlFor="ch-url">Base URL</label>
+									<input id="ch-url" type="url" value={form.baseUrl} required maxLength={500} onChange={(event) => set({ baseUrl: event.target.value })} />
 								</div>
 								<div className="field field-wide">
-									<label htmlFor="keys">API keys, one per line</label>
-									<textarea
-										id="keys"
-										autoComplete="off"
-										spellCheck={false}
-										required
-										rows={3}
-										value={form.keys}
-										onChange={(event) => set("keys", event.target.value)}
-									/>
-									<span className="hint">
-										Rotated round-robin. A key that fails repeatedly is skipped
-										before the channel is.
-									</span>
+									<label htmlFor="ch-models">Models</label>
+									<textarea id="ch-models" className="mono" rows={4} spellCheck={false} value={form.models} placeholder={"gpt-5\ngpt-5-mini"} onChange={(event) => set({ models: event.target.value })} />
+									<span className="hint">One per line or separated by commas. Empty means any model. {splitList(form.models).length ? `${splitList(form.models).length} listed.` : ""}</span>
 								</div>
-								<div className="form-foot">
-									<span className="hint">Written to the audit log.</span>
-									<button
-										className="btn"
-										type="button"
-										disabled={busy}
-										onClick={() => {
-											setCreating(false)
-											setForm(EMPTY_FORM)
-										}}
-									>
-										Cancel
-									</button>
-									<button
-										className="btn btn-primary"
-										type="submit"
-										disabled={busy}
-									>
-										{busy ? "Saving…" : "Create channel"}
-									</button>
+								<div className="field field-wide">
+									<label htmlFor="ch-keys"><KeyRound size={14} /> {form.id ? "Replace provider keys" : "Provider keys"}</label>
+									<textarea id="ch-keys" className="mono" rows={form.id ? 2 : 3} spellCheck={false} autoComplete="off" required={!form.id} value={form.keys} placeholder={form.id ? "Leave empty to keep the current keys" : "One per line"} onChange={(event) => set({ keys: event.target.value })} />
+									<span className="hint">{form.id ? `${editing?.keyCount ?? 0} in use now. Anything you enter replaces all of them.` : "Several keys take turns. They are encrypted and can never be shown again."}</span>
 								</div>
-							</form>
-						</Panel>
-					</>
+								<div className="field">
+									<label htmlFor="ch-priority">Priority</label>
+									<input id="ch-priority" type="number" min={0} max={1000000} required value={form.priority} onChange={(event) => set({ priority: event.target.value })} />
+									<span className="hint">Higher is tried first.</span>
+								</div>
+								<div className="field">
+									<label htmlFor="ch-weight">Weight</label>
+									<input id="ch-weight" type="number" min={0} max={1000000} required value={form.weight} onChange={(event) => set({ weight: event.target.value })} />
+									<span className="hint">Share among equal priorities.</span>
+								</div>
+							</div>
+							<details className="disclosure" open={Boolean(form.mapping || form.testModel || (form.groups && form.groups !== "default"))}>
+								<summary>Groups, model names and testing</summary>
+								<div className="form">
+									<div className="field">
+										<label htmlFor="ch-groups">User groups</label>
+										<input id="ch-groups" value={form.groups} onChange={(event) => set({ groups: event.target.value })} />
+										<span className="hint">Who may use it. Separate with commas.</span>
+									</div>
+									<div className="field">
+										<label htmlFor="ch-test">Test with model</label>
+										<input id="ch-test" value={form.testModel} maxLength={200} placeholder="First listed model" onChange={(event) => set({ testModel: event.target.value })} />
+									</div>
+									<div className="field field-wide">
+										<label htmlFor="ch-map">Rename models for this provider</label>
+										<textarea id="ch-map" className="mono" rows={2} spellCheck={false} value={form.mapping} placeholder="gpt-4o = openai/gpt-4o" onChange={(event) => set({ mapping: event.target.value })} />
+										<span className="hint">One per line: what apps ask for = what the provider calls it.</span>
+									</div>
+								</div>
+							</details>
+							<p className="privacy-note"><ShieldCheck size={16} />Addresses on private networks are refused, redirects included.</p>
+						</div>
+						<div className="dialog-actions">
+							{editing ? <button type="button" className="btn btn-danger push-left" disabled={busy} onClick={() => remove(editing)}><Trash2 size={16} />Delete</button> : null}
+							<button type="button" className="btn" onClick={() => setForm(null)}>Cancel</button>
+							<button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "Saving…" : form.id ? "Save" : "Connect"}</button>
+						</div>
+					</form>
 				) : null}
-			</section>
-
-			<Callout tone="warn">
-				A provider key entered here can never be displayed again. Keep your own
-				copy if you need one.
-			</Callout>
+			</Dialog>
 		</>
 	)
 }
