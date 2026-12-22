@@ -10,6 +10,7 @@ import {
 	CountUp,
 	DayChart,
 	Empty,
+	Callout,
 	ErrorNote,
 	Loading,
 	Money,
@@ -80,6 +81,77 @@ function AttentionList({ items }: { items: Attention[] }) {
 				)
 			})}
 		</ul>
+	)
+}
+
+type Health = {
+	database: { ok: boolean; ms: number | null }
+	region: string | null
+	version: string | null
+	coordination: string
+	scheduler: { lastRunAt: string | null; failing: string[]; jobs: { name: string }[] }
+}
+
+/** Beyond this the database is almost certainly in another part of the world. */
+const FAR_MS = 40
+const REGIONS: Record<string, string> = {
+	arn1: "Stockholm", bom1: "Mumbai", cdg1: "Paris", cle1: "Cleveland", cpt1: "Cape Town", dub1: "Dublin", dxb1: "Dubai", fra1: "Frankfurt",
+	gru1: "São Paulo", hkg1: "Hong Kong", hnd1: "Tokyo", iad1: "Washington, D.C.", icn1: "Seoul", kix1: "Osaka", lhr1: "London",
+	pdx1: "Portland", sfo1: "San Francisco", sin1: "Singapore", syd1: "Sydney",
+}
+
+function since(value: string): string {
+	const minutes = Math.max(0, Math.round((Date.now() - Date.parse(value)) / 60_000))
+	if (minutes < 1) return "just now"
+	if (minutes < 60) return `${minutes} min ago`
+	const hours = Math.round(minutes / 60)
+	return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`
+}
+
+/** Loaded on its own, so a slow database never holds up the overview. */
+function SystemPanel() {
+	const health = useApi<Health>("/api/admin/health")
+	const data = health.data
+	const far = Boolean(data?.database.ms && data.database.ms > FAR_MS)
+	const place = data?.region ? REGIONS[data.region] : undefined
+	return (
+		<section className="section">
+			<Panel title="System" actions={<RefreshButton onClick={health.reload} loading={health.loading} />}>
+				{!data ? (
+					health.loading ? <Loading rows={2} /> : <ErrorNote message={health.error} />
+				) : (
+					<>
+						<dl className="system-facts">
+							<div>
+								<dt>Database</dt>
+								<dd data-tone={!data.database.ok ? "bad" : far ? "warn" : undefined}>{data.database.ok ? `${data.database.ms} ms` : "Not answering"}</dd>
+								<dd className="hint">{!data.database.ok ? "Requests fail until it is back" : far ? "far from the server" : "one round trip"}</dd>
+							</div>
+							<div>
+								<dt>Scheduler</dt>
+								<dd data-tone={data.scheduler.failing.length ? "warn" : undefined}>{data.scheduler.lastRunAt ? since(data.scheduler.lastRunAt) : "No run yet"}</dd>
+								<dd className="hint">{data.scheduler.failing.length ? `failing: ${data.scheduler.failing.slice(0, 2).join(", ")}` : data.scheduler.lastRunAt ? `${data.scheduler.jobs.length} ${data.scheduler.jobs.length === 1 ? "job" : "jobs"} reporting` : <Link className="link" href="/console/setup">Connect it</Link>}</dd>
+							</div>
+							<div>
+								<dt>Server</dt>
+								<dd>{place ?? data.region ?? "This machine"}</dd>
+								<dd className="hint">{data.region ?? "not on Vercel"}</dd>
+							</div>
+							<div>
+								<dt>Version</dt>
+								<dd>{data.version ? <code>{data.version}</code> : "Local build"}</dd>
+								<dd className="hint">coordination: {data.coordination}</dd>
+							</div>
+						</dl>
+						{data.database.ok && far ? (
+							<Callout tone="info">
+								Every API request asks the database several times, so {data.database.ms} ms adds up. Check which region your MongoDB cluster is in, then set the closest Vercel region under <code>regions</code> in <code>vercel.json</code>.
+							</Callout>
+						) : null}
+					</>
+				)}
+			</Panel>
+		</section>
 	)
 }
 
@@ -241,6 +313,7 @@ function OperatorHome() {
 							<Link className="subtle-link" href="/console/docs">Code examples <ArrowUpRight size={15} /></Link>
 						</Panel>
 					</div>
+					<SystemPanel />
 				</>
 			)}
 		</>
