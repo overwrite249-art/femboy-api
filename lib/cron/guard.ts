@@ -14,6 +14,8 @@
 import { config, assertProductionReady } from "../config/env.ts"
 import { ErrorCode, GatewayError } from "../http/errors.ts"
 import { errorResponse, jsonResponse } from "../http/respond.ts"
+import { K } from "../redis/keys.ts"
+import { redisCommand } from "../redis/client.ts"
 import { sha256Hex, timingSafeEqualHex } from "../util/crypto.ts"
 import { nowMs } from "../util/time.ts"
 
@@ -47,6 +49,14 @@ export async function assertCronAuthorized(req: Request): Promise<void> {
 	}
 }
 
+export type CronRun = { at: string; ok: boolean; elapsedMs: number }
+
+/** Lets the console say when the scheduler last showed up. Never fails a job. */
+async function recordRun(name: string, started: number, ok: boolean): Promise<void> {
+	const run: CronRun = { at: new Date().toISOString(), ok, elapsedMs: nowMs() - started }
+	await redisCommand(["HSET", K.cronRuns(), name, JSON.stringify(run)]).catch(() => {})
+}
+
 /** Authorises, runs, times and reports a job without ever leaking a stack. */
 export async function runCronJob(
 	req: Request,
@@ -56,7 +66,14 @@ export async function runCronJob(
 	const started = nowMs()
 	try {
 		await assertCronAuthorized(req)
-		const result = await job()
+		let result: Record<string, unknown>
+		try {
+			result = await job()
+		} catch (error) {
+			await recordRun(name, started, false)
+			throw error
+		}
+		await recordRun(name, started, true)
 		return jsonResponse({ job: name, ok: true, elapsedMs: nowMs() - started, ...result })
 	} catch (error) {
 		return errorResponse(error, "openai", {})

@@ -208,3 +208,24 @@ test("auto selects MongoDB when configured and partial Upstash never silently fa
 	process.env.COORDINATION_BACKEND = "mongo"
 	assert.equal(getRedis().kind, "mongo")
 })
+
+test("single-value reads skip the transaction and never delete a replaced value", async () => {
+	let now = 100_000
+	Date.now = () => now
+	await first.command(["SET", "key", "old", "EX", 10])
+	await first.command(["HSET", "hash", "field", "value"])
+	let transactions = 0
+	const original = db.transaction.bind(db)
+	db.transaction = (work) => { transactions += 1; return original(work) }
+	assert.equal(await first.command(["GET", "key"]), "old")
+	assert.deepEqual(await first.command(["HGETALL", "hash"]), { field: "value" })
+	assert.equal(await first.command(["TTL", "key"]), 10)
+	assert.equal(transactions, 0)
+	now += 10_001
+	assert.equal(await first.command(["GET", "key"]), null)
+	assert.equal(await db.collection<{ _id: string }>(COORDINATION_KEYS).countDocuments({ _id: "key" }), 1, "an expired row is left to the TTL index")
+	await second.command(["SET", "key", "new"])
+	assert.equal(await first.command(["GET", "key"]), "new")
+	assert.equal(transactions, 1)
+	await assert.rejects(first.command(["GET", "x".repeat(600)]), /invalid coordination key/)
+})
