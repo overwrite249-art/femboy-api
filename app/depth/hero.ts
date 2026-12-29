@@ -55,7 +55,7 @@ const idle = () => new Promise<void>((resolve) => {
 })
 
 /** Draws one letter on its own canvas, exactly as the browser sets it. */
-function glyph(character: string, family: string, size: number): { canvas: HTMLCanvasElement; left: number; ascent: number; width: number; height: number } | null {
+export function glyph(character: string, family: string, size: number): { canvas: HTMLCanvasElement; left: number; ascent: number; width: number; height: number } | null {
 	const probe = document.createElement("canvas").getContext("2d")
 	if (!probe) return null
 	const scale = Math.min(1, 460 / size)
@@ -84,7 +84,7 @@ function glyph(character: string, family: string, size: number): { canvas: HTMLC
 }
 
 /** The flattest spot near the top middle of a letter. */
-function findSeat(model: CushionModel, width: number, height: number): [number, number] | null {
+export function findSeat(model: CushionModel, width: number, height: number): [number, number] | null {
 	const { alpha, fieldWidth: w, fieldHeight: h } = model.cushion
 	const top = (x: number) => {
 		for (let y = 0; y < h; y += 1) if (alpha[y * w + x] > 150) return y

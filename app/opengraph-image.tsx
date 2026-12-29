@@ -8,7 +8,7 @@ import { publicSiteSettings } from "../lib/site/settings.ts"
 /** The picture a chat app shows when somebody shares a link to this site. */
 export const runtime = "nodejs"
 export const revalidate = 3600
-export const alt = "A ginger cat under a clothes rail, with the name and headline of this gateway"
+export const alt = "A knitted sweater and a golden key on a clothes rail, and a cat, with the headline of this gateway"
 export const size = { width: 1200, height: 630 }
 export const contentType = "image/png"
 
@@ -19,6 +19,25 @@ export default async function ShareImage() {
 	])
 	const name = site.branding.siteName
 	const lines = [site.branding.heroLine1 || "one key in.", site.branding.heroLine2 || "every model out."]
+	const fonts = [{ name: "Young Serif", data: font, weight: 400 as const, style: "normal" as const }]
+	// The balloon letters are part of the picture, so it only suits a site that
+	// goes by that name. Every other one gets the card further down.
+	if (name.split(" ")[0]?.toLowerCase() === "femboy") {
+		const art = await readFile(join(process.cwd(), "public/images/share.jpg"))
+		// Up to the key; a longer headline is set smaller to end there too.
+		const fontSize = Math.max(34, Math.min(76, Math.floor(1210 / Math.max(...lines.map((text) => text.length)))))
+		return new ImageResponse(
+			(
+				<div style={{ width: "100%", height: "100%", display: "flex", background: "#ff5a78", color: "#2a2550", fontFamily: "Young Serif" }}>
+					<img src={`data:image/jpeg;base64,${art.toString("base64")}`} width={1200} height={630} alt="" style={{ position: "absolute", top: 0, left: 0 }} />
+					<div style={{ position: "absolute", top: 104, left: 60, width: 640, display: "flex", flexDirection: "column", fontSize, lineHeight: 1.06, letterSpacing: "-0.02em" }}>
+						{lines.map((text, index) => <div key={index} style={{ display: "flex" }}>{text}</div>)}
+					</div>
+				</div>
+			),
+			{ ...size, fonts },
+		)
+	}
 	const long = Math.max(...lines.map((text) => text.length)) > 20
 	return new ImageResponse(
 		(
@@ -38,6 +57,6 @@ export default async function ShareImage() {
 				<img src={svgUri(CAT_SVG)} width={360} height={300} alt="" style={{ position: "absolute", right: 14, bottom: 36 }} />
 			</div>
 		),
-		{ ...size, fonts: [{ name: "Young Serif", data: font, weight: 400, style: "normal" }] },
+		{ ...size, fonts },
 	)
 }

@@ -34,7 +34,7 @@ const GOLD = rgb("#f6b740"), PINK = rgb("#ff9db4"), SNOUT = rgb("#ff7f9c"), INK 
 const WOOD = rgb("#d99a5b"), LAVENDER = rgb("#b7a3ec"), OLIVE = rgb("#a9c44c"), PAPER = rgb("#fffaf6"), CORAL = rgb("#ff5a78")
 
 /** Things are modelled standing on y = 0 and about one unit tall. */
-function keySolid(): Solid {
+export function keySolid(): Solid {
 	const heart = (t: number): [number, number, number] => {
 		const a = t * Math.PI * 2, s = 0.0142
 		return [16 * Math.sin(a) ** 3 * s, 0.77 + (13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a)) * s, 0]
