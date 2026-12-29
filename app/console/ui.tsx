@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useId, useRef, useState } from "react"
-import type { ReactNode } from "react"
+import type { KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from "react"
 import { useSearchParams } from "next/navigation"
 
 import { api, messageOf } from "./api.ts"
@@ -90,7 +90,7 @@ export function Panel(props: {
 			{hasHead ? (
 				<div className="panel-head">
 					{props.title ? (
-						<span className="panel-title">{props.title}</span>
+						<h2 className="panel-title">{props.title}</h2>
 					) : null}
 					{props.note ? <span className="panel-note">{props.note}</span> : null}
 					{props.actions}
@@ -121,9 +121,11 @@ export function Pill(props: {
 	tone: Tone
 	children: ReactNode
 	dot?: boolean
+	/** The usual answer in a long list: coloured text, so that only the exceptions stand up. */
+	quiet?: boolean
 }) {
 	return (
-		<span className={"pill pill-" + props.tone}>
+		<span className={"pill pill-" + props.tone + (props.quiet ? " pill-quiet" : "")}>
 			{props.dot ? <span className="dot" /> : null}
 			{props.children}
 		</span>
@@ -294,24 +296,32 @@ export type Resource<T> = {
 	reload: () => void
 }
 
-export function useApi<T>(path: string | null): Resource<T> {
+/**
+ * `keep` holds on to the last answer while a different one is on its way, for
+ * lists: without it every filter and every page turn emptied the table, and
+ * the page jumped up and back.
+ */
+export function useApi<T>(path: string | null, { keep = false }: { keep?: boolean } = {}): Resource<T> {
 	const [state, setState] = useState<{
 		path: string | null
+		/** What `data` is the answer to. */
+		of: string | null
 		data: T | null
 		error: string
 		loading: boolean
-	}>({ path: null, data: null, error: "", loading: false })
+	}>({ path: null, of: null, data: null, error: "", loading: false })
 	const [nonce, setNonce] = useState(0)
 	const reload = useCallback(() => setNonce((value) => value + 1), [])
 	useEffect(() => {
 		if (!path) {
-			setState({ path: null, data: null, error: "", loading: false })
+			setState({ path: null, of: null, data: null, error: "", loading: false })
 			return
 		}
 		const controller = new AbortController()
 		setState((current) => ({
 			path,
-			data: current.path === path ? current.data : null,
+			of: current.of,
+			data: keep || current.of === path ? current.data : null,
 			error: "",
 			loading: true,
 		}))
@@ -319,22 +329,24 @@ export function useApi<T>(path: string | null): Resource<T> {
 			.get<T>(path, controller.signal)
 			.then((data) => {
 				if (!controller.signal.aborted)
-					setState({ path, data, error: "", loading: false })
+					setState({ path, of: path, data, error: "", loading: false })
 			})
 			.catch((cause: unknown) => {
 				if (!controller.signal.aborted)
 					setState((current) => ({
-						...current,
 						path,
+						of: current.of,
+						// The answer to another question must not stay up as if it were this one's.
+						data: current.of === path ? current.data : null,
 						error: messageOf(cause),
 						loading: false,
 					}))
 			})
 		return () => controller.abort()
-	}, [path, nonce])
+	}, [path, nonce, keep])
 	return state.path === path
 		? { data: state.data, error: state.error, loading: state.loading, reload }
-		: { data: null, error: "", loading: Boolean(path), reload }
+		: { data: keep && path ? state.data : null, error: "", loading: Boolean(path), reload }
 }
 
 export type Person = { _id: string; username: string; displayName?: string }
@@ -377,9 +389,14 @@ export function PersonOptions({ people, value, name, full = false }: { people: P
 	)
 }
 
-export function ErrorNote(props: { message: string }) {
+/** Shows up at the top of a page or a form, which can be a long way above the button that failed. */
+export function ErrorNote(props: { message: string; retry?: () => void }) {
+	const box = useRef<HTMLDivElement>(null)
+	useEffect(() => {
+		box.current?.scrollIntoView({ block: "nearest" })
+	}, [props.message])
 	if (!props.message) return null
-	return <Callout tone="bad">{props.message}</Callout>
+	return <div className="error-note" ref={box}><Callout tone="bad">{props.message}{props.retry ? <> <button type="button" className="link-button" onClick={props.retry}>Try again</button></> : null}</Callout></div>
 }
 
 export function PageHeader({
@@ -415,8 +432,9 @@ export function RefreshButton({
 		<button
 			type="button"
 			className="btn btn-small"
-			onClick={onClick}
-			disabled={loading}
+			// Not `disabled`: that takes the focus away from whoever pressed it.
+			onClick={() => { if (!loading) onClick() }}
+			aria-busy={loading || undefined}
 		>
 			<RefreshCw size={16} className={loading ? "spin" : ""} />
 			Refresh
@@ -447,44 +465,36 @@ export function SearchInput({
 		</label>
 	)
 }
-export function Pagination({
+/** Back and forward under a list. A new page starts at its first row, not its last. */
+export function PageSteps({
 	page,
-	hasMore,
+	more,
 	loading,
 	onPage,
-	count,
+	words = ["Previous", "Next"],
 }: {
 	page: number
-	hasMore: boolean
+	more: boolean
 	loading: boolean
 	onPage: (page: number) => void
-	count: number
+	words?: readonly [string, string]
 }) {
+	function go(event: MouseEvent<HTMLButtonElement>, to: number) {
+		if (loading) return
+		onPage(to)
+		const list = event.currentTarget.closest(".panel")
+		if (list && list.getBoundingClientRect().top < 0) list.scrollIntoView({ block: "start" })
+	}
 	return (
-		<div className="pagination">
-			<span className="hint">
-				Page {page + 1} · {count} records on this page
-			</span>
-			<div>
-				<button
-					type="button"
-					className="btn btn-small"
-					disabled={page === 0 || loading}
-					onClick={() => onPage(page - 1)}
-				>
-					<ChevronLeft size={16} />
-					Previous
-				</button>
-				<button
-					type="button"
-					className="btn btn-small"
-					disabled={!hasMore || loading}
-					onClick={() => onPage(page + 1)}
-				>
-					Next
-					<ChevronRight size={16} />
-				</button>
-			</div>
+		<div>
+			<button type="button" className="btn btn-small" disabled={page === 0} onClick={(event) => go(event, page - 1)}>
+				<ChevronLeft size={16} />
+				{words[0]}
+			</button>
+			<button type="button" className="btn btn-small" disabled={!more} onClick={(event) => go(event, page + 1)}>
+				{words[1]}
+				<ChevronRight size={16} />
+			</button>
 		</div>
 	)
 }
@@ -543,6 +553,8 @@ export function splitList(value: string): string[] {
 export function CountUp({ value, format }: { value: number; format: (value: number) => string }) {
 	const ref = useRef<HTMLSpanElement>(null)
 	const seen = useRef(false)
+	const latest = useRef(value)
+	latest.current = value
 	useEffect(() => {
 		const node = ref.current
 		if (!node || seen.current) return
@@ -553,13 +565,13 @@ export function CountUp({ value, format }: { value: number; format: (value: numb
 		let frame = 0
 		const step = (now: number) => {
 			const t = Math.min(1, (now - started) / 650)
-			node.textContent = format(t === 1 ? value : Math.round(value * (1 - (1 - t) ** 3)))
+			node.textContent = format(t === 1 ? latest.current : Math.round(latest.current * (1 - (1 - t) ** 3)))
 			if (t < 1) frame = requestAnimationFrame(step)
 		}
 		frame = requestAnimationFrame(step)
 		return () => {
 			cancelAnimationFrame(frame)
-			node.textContent = format(value)
+			node.textContent = format(latest.current)
 		}
 		// Runs for the first value only.
 	}, [])
@@ -749,6 +761,8 @@ export function DataTable<T>(props: {
 	selected?: ReadonlySet<string>
 	onSelect?: (next: Set<string>) => void
 	selectable?: (row: T) => boolean
+	/** Rows that are out of use: switched off, expired, deleted. They lie lower than the rest. */
+	resting?: (row: T) => boolean
 	busy?: boolean
 }) {
 	const { selected, onSelect } = props
@@ -766,7 +780,7 @@ export function DataTable<T>(props: {
 					<tr>
 						{onSelect ? (
 							<th className="pick">
-								<input type="checkbox" aria-label="Select every row on this page" checked={all} disabled={!can.length} onChange={(event) => toggle(can, event.target.checked)} />
+								<label><input type="checkbox" aria-label="Select every row on this page" checked={all} disabled={!can.length} onChange={(event) => toggle(can, event.target.checked)} /></label>
 							</th>
 						) : null}
 						{props.columns.map((column) => (
@@ -782,6 +796,7 @@ export function DataTable<T>(props: {
 								key={key}
 								className={props.onOpen ? "openable" : undefined}
 								data-selected={selected?.has(key) || undefined}
+								data-resting={props.resting?.(row) || undefined}
 								style={{ ["--row" as string]: Math.min(index, 12) }}
 								onClick={props.onOpen ? (event) => {
 									if ((event.target as Element).closest("a,button,input,select,label")) return
@@ -791,7 +806,7 @@ export function DataTable<T>(props: {
 							>
 								{onSelect ? (
 									<td className="pick">
-										<input type="checkbox" aria-label={"Select " + (props.openLabel?.(row) ?? key)} checked={selected?.has(key) ?? false} disabled={!can.includes(key)} onChange={(event) => toggle([key], event.target.checked)} />
+										<label><input type="checkbox" aria-label={"Select " + (props.openLabel?.(row) ?? key)} checked={selected?.has(key) ?? false} disabled={!can.includes(key)} onChange={(event) => toggle([key], event.target.checked)} /></label>
 									</td>
 								) : null}
 								{props.columns.map((column, position) => (
@@ -829,18 +844,7 @@ export function Pager(props: { page: number; size: number; total: number; loadin
 				{total > size ? `${formatNumber(from)}–${formatNumber(to)} of ` : ""}
 				{formatNumber(total)} {props.noun ?? "records"}
 			</span>
-			{total > size ? (
-				<div>
-					<button type="button" className="btn btn-small" disabled={page === 0 || props.loading} onClick={() => props.onPage(page - 1)}>
-						<ChevronLeft size={16} />
-						Previous
-					</button>
-					<button type="button" className="btn btn-small" disabled={to >= total || props.loading} onClick={() => props.onPage(page + 1)}>
-						Next
-						<ChevronRight size={16} />
-					</button>
-				</div>
-			) : null}
+			{total > size ? <PageSteps page={page} more={to < total} loading={props.loading} onPage={props.onPage} /> : null}
 		</div>
 	)
 }
@@ -852,59 +856,111 @@ export type Day = { day: string; requests: number; errors: number; quota: number
 const METRICS = [["requests", "Requests"], ["spend", "Spend"], ["tokens", "Tokens"]] as const
 type Metric = (typeof METRICS)[number][0]
 
-/** 0, a middle and a top value that are round numbers. */
-export function niceTop(max: number): number {
-	if (max <= 0) return 1
+/** A round top value whose half is round too; for `whole` things the half is never a fraction. */
+export function niceTop(max: number, whole = false): number {
+	if (max <= 0) return whole ? 2 : 1
 	const power = 10 ** Math.floor(Math.log10(max))
-	for (const step of [1, 2, 2.5, 5, 10]) if (step * power >= max) return step * power
+	for (const step of [1, 2, 3, 4, 5, 6, 8, 10])
+		if (step * power >= max && (!whole || (step * power) % 2 === 0)) return step * power
 	return 10 * power
 }
 
 /**
- * One column per UTC day. Columns scale from the baseline with a transform,
- * so the entrance animation and metric switches never cause layout.
+ * One block per UTC day, standing on a shelf.
+ *
+ * The blocks are real boxes: a front, a lit top and a shaded side, each its own
+ * plane in space. The camera is oblique, which is to say the depth axis is
+ * sheared up and to the right and nothing else moves, so every front keeps its
+ * true width and height and its top edge meets the grid at exactly the value.
+ * Blocks only ever change by transform, so a metric switch never causes layout.
+ *
+ * The plot is a slider over the days: arrow keys, a finger or the pointer pick
+ * one, and what it holds is read out above. The table underneath has it all.
  */
 export function DayChart({ days, per }: { days: Day[]; per: number }) {
 	const [metric, setMetric] = useState<Metric>("requests")
 	const [active, setActive] = useState<number | null>(null)
 	const read = (day: Day) => (metric === "requests" ? day.requests : metric === "tokens" ? day.tokens : quotaToUsd(day.quota, per))
 	const text = (value: number) => (metric === "spend" ? formatUsd(value) : new Intl.NumberFormat("en-US", { notation: value >= 10_000 ? "compact" : "standard", maximumFractionDigits: 1 }).format(value))
-	const top = niceTop(Math.max(0, ...days.map(read)))
+	const top = niceTop(Math.max(0, ...days.map(read)), metric !== "spend")
+	// Half of $0.05 is not $0.03: a mark on the scale shows every digit it has.
+	const mark = (value: number) => (metric === "spend" ? "$" + value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 5 }) : text(value))
 	const short = (day: string) => new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })
-	const shown = active === null ? null : days[active]
+	const last = days.length - 1
+	// Another month can be shorter than the day that was picked.
+	const picked = active === null || active > last ? null : active
+	const shown = picked === null ? null : days[picked]
 	const every = days.length > 16 ? 5 : days.length > 8 ? 3 : 1
+	const figures = (day: Day) => `${formatNumber(day.requests)} ${day.requests === 1 ? "request" : "requests"} · ${formatUsd(quotaToUsd(day.quota, per))} · ${formatNumber(day.tokens)} tokens${day.errors ? ` · ${formatNumber(day.errors)} failed` : ""}`
+
+	function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+		const from = picked ?? last + 1
+		const to = { ArrowLeft: from - 1, ArrowDown: from - 1, ArrowRight: picked === null ? last : from + 1, ArrowUp: picked === null ? last : from + 1, Home: 0, End: last }[event.key]
+		if (event.key === "Escape" && picked !== null) {
+			event.stopPropagation()
+			setActive(null)
+		}
+		if (to === undefined) return
+		event.preventDefault()
+		setActive(Math.min(last, Math.max(0, to)))
+	}
+	/** One listener for the row of days, so a finger can also slide along it. */
+	function onPoint(event: PointerEvent<HTMLDivElement>) {
+		const box = event.currentTarget.getBoundingClientRect()
+		const index = Math.floor(((event.clientX - box.left) / box.width) * days.length)
+		setActive(Math.min(last, Math.max(0, index)))
+	}
 	return (
 		<div className="day-chart">
 			<div className="day-chart-head">
 				<Segmented label="Chart measure" value={metric} options={METRICS} onChange={setMetric} />
-				<p className="day-chart-read" aria-live="off">
-					{shown ? (
-						<>
-							<strong>{short(shown.day)}</strong> {formatNumber(shown.requests)} requests · {formatUsd(quotaToUsd(shown.quota, per))} · {formatNumber(shown.tokens)} tokens
-							{shown.errors ? ` · ${formatNumber(shown.errors)} failed` : ""}
-						</>
-					) : (
-						"Point at a day for details"
-					)}
+				<p className="day-chart-read">
+					{shown ? <><strong>{short(shown.day)}</strong> {figures(shown)}</> : "Pick a day to see its figures"}
 				</p>
 			</div>
-			<div className="day-chart-plot" aria-hidden="true" onPointerLeave={() => setActive(null)}>
-				<div className="day-chart-grid">
-					{[top, top / 2, 0].map((value) => <span key={value}><i>{text(value)}</i></span>)}
+			<div
+				className="day-chart-plot"
+				role="slider"
+				tabIndex={0}
+				aria-label="Day"
+				aria-valuemin={1}
+				aria-valuemax={days.length}
+				aria-valuenow={(picked ?? last) + 1}
+				aria-valuetext={shown ? `${short(shown.day)}: ${figures(shown)}` : "No day picked"}
+				data-picking={shown ? "" : undefined}
+				onKeyDown={onKeyDown}
+				onBlur={() => setActive(null)}
+				onPointerLeave={(event) => { if (event.pointerType === "mouse") setActive(null) }}
+			>
+				<div className="day-chart-grid" aria-hidden="true">
+					{[top, top / 2, 0].map((value) => <span key={value}><i>{mark(value)}</i></span>)}
 				</div>
-				<div className="day-chart-bars">
-					{days.map((day, index) => (
-						<span
-							key={day.day}
-							className="day-chart-slot"
-							data-active={active === index || undefined}
-							onPointerEnter={() => setActive(index)}
-							onPointerDown={() => setActive(index)}
-						>
-							<span className="day-chart-bar" style={{ ["--size" as string]: (read(day) / top).toFixed(4), ["--i" as string]: index }} data-zero={read(day) === 0 || undefined} />
-							<i>{index % every === 0 ? Number(day.day.slice(8)) : ""}</i>
-						</span>
-					))}
+				<div className="day-chart-bars" style={{ ["--days" as string]: days.length }} onPointerMove={onPoint} onPointerDown={onPoint}>
+					<div className="day-chart-stage" aria-hidden="true">
+						<span className="day-chart-shelf" />
+						{days.map((day, index) => {
+							const value = read(day)
+							return (
+								<span
+									key={day.day}
+									className="day-chart-block"
+									data-active={picked === index || undefined}
+									data-zero={value === 0 || undefined}
+									style={{ ["--size" as string]: (value / top).toFixed(4), ["--i" as string]: index }}
+								>
+									<b className="day-chart-side" />
+									<b className="day-chart-top" />
+									<b className="day-chart-front" />
+								</span>
+							)
+						})}
+					</div>
+					{shown && picked !== null ? (
+						<span className="day-chart-tag" aria-hidden="true" style={{ ["--size" as string]: (read(shown) / top).toFixed(4), ["--i" as string]: picked, ["--along" as string]: last ? (picked / last).toFixed(3) : 0.5 }}>{text(read(shown))}</span>
+					) : null}
+					<div className="day-chart-days" aria-hidden="true">
+						{days.map((day, index) => <i key={day.day} data-active={picked === index || undefined}>{index % every === 0 ? Number(day.day.slice(8)) : ""}</i>)}
+					</div>
 				</div>
 			</div>
 			<table className="sr-only">

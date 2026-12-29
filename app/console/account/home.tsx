@@ -138,7 +138,7 @@ export function AccountHome({ withPassword = false }: { withPassword?: boolean }
 		}, setPasswordError)
 	}
 
-	if (!data) return account.loading ? <Loading rows={6} /> : <ErrorNote message={account.error} />
+	if (!data) return account.loading ? <Loading rows={6} /> : <ErrorNote message={account.error} retry={account.reload} />
 	const per = data.quotaPerUnit
 	return (
 		<>
@@ -181,11 +181,12 @@ export function AccountHome({ withPassword = false }: { withPassword?: boolean }
 							label="Your keys"
 							rows={data.keys}
 							rowKey={(key) => key._id}
+							resting={(key) => keyState(key) !== "on"}
 							columns={[
 								{ key: "name", label: "Key", render: (key) => <><strong>{key.name}</strong><span className="hint mono">{key.masked}</span></> },
 								{ key: "models", label: "Models", render: (key) => <Chips items={key.allowedModels ?? []} empty="Any model" max={2} /> },
 								{ key: "spent", label: "Spent", render: (key) => <KeyBudget row={key} per={per} /> },
-								{ key: "state", label: "State", render: (key) => <><Pill tone={keyState(key) === "expired" ? "warn" : statusTone(key.status)} dot>{keyState(key)}</Pill>{key.expiresAt ? <span className="hint">{keyState(key) === "expired" ? "Expired" : "Until"} {formatDate(key.expiresAt)}</span> : null}</> },
+								{ key: "state", label: "State", render: (key) => <><Pill tone={keyState(key) === "expired" ? "warn" : statusTone(key.status)} dot quiet={keyState(key) === "on"}>{keyState(key)}</Pill>{key.expiresAt ? <span className="hint">{keyState(key) === "expired" ? "Expired" : "Until"} {formatDate(key.expiresAt)}</span> : null}</> },
 								{ key: "do", label: "", plain: true, num: true, render: (key) => (
 									<div className="row-actions">
 										<button className="icon-btn" type="button" title="Replace key" aria-label={`Replace ${key.name}`} disabled={busy} onClick={() => rotate(key)}><RotateCw size={17} /></button>
@@ -217,7 +218,7 @@ export function AccountHome({ withPassword = false }: { withPassword?: boolean }
 								{ key: "model", label: "Model", render: (row) => <><code>{row.model}</code><span className="hint">{formatDate(row.createdAt)}</span></> },
 								{ key: "tokens", label: "Tokens", num: true, render: (row) => `${formatNumber(row.promptTokens)} in, ${formatNumber(row.completionTokens)} out` },
 								{ key: "cost", label: "Cost", num: true, render: (row) => <Money quota={row.quota} per={per} /> },
-								{ key: "result", label: "Result", render: (row) => <Pill tone={httpTone(row.httpStatus)}>{row.status === "success" ? "ok" : row.errorCode?.replaceAll("_", " ") ?? row.httpStatus}</Pill> },
+								{ key: "result", label: "Result", render: (row) => <Pill tone={httpTone(row.httpStatus)} quiet={row.status === "success"} dot={row.status === "success"}>{row.status === "success" ? "ok" : row.errorCode?.replaceAll("_", " ") ?? row.httpStatus}</Pill> },
 							]}
 						/>
 					</Panel>

@@ -215,7 +215,7 @@ export default function PricingPage() {
 							<ErrorNote message={formError} />
 							<div className="field">
 								<label htmlFor="price-model">Model</label>
-								<input id="price-model" list="calc-models" required maxLength={200} readOnly={form.existing} value={form.model} placeholder="gpt-5-mini" onChange={(event) => setForm({ ...form, model: event.target.value })} />
+								<input id="price-model" data-autofocus={!form.model || undefined} list="calc-models" required maxLength={200} readOnly={form.existing} value={form.model} placeholder="gpt-5-mini" onChange={(event) => setForm({ ...form, model: event.target.value })} />
 							</div>
 							<div className="form">
 								<div className="field"><label htmlFor="price-in">Input, $ per million</label><input id="price-in" type="number" min={0} step="any" required value={form.in} onChange={(event) => setForm({ ...form, in: event.target.value })} /></div>

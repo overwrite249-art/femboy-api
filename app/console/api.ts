@@ -86,7 +86,7 @@ async function request<T>(
 			// page for example, after which the change may still have been made.
 			envelope.error?.message ??
 				(response.status >= 500
-					? `the server did not answer in time or had a problem (${response.status}). Refresh to see whether the change was made.`
+					? `the server did not answer in time or had a problem (${response.status}). ${unsafe ? "Refresh to see whether the change was made." : "Try again in a moment."}`
 					: "the request was refused"),
 		)
 	}

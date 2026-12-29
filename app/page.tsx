@@ -16,7 +16,7 @@ import {
 import styles from "./landing.module.css";
 import { getSiteSettings } from "../lib/site/settings.ts";
 import { Cat, CatRoute, PeekingCat } from "./components/cats.tsx";
-import { ClosingDepth, HeroDepth, SoftImage } from "./components/depth.tsx";
+import { ClosingDepth, HeroDepth, SoftImage, StepsDepth } from "./components/depth.tsx";
 import { TiltField } from "./components/tilt.tsx";
 
 export async function generateMetadata() {
@@ -296,20 +296,23 @@ export default async function LandingPage() {
               touched.
             </p>
           </div>
-          <ol className={styles.labels}>
-            {stages.map((stage, index) => (
-              <li className={styles.label} data-tilt="9" key={stage.name}>
-                <span className={styles.labelTop}>
-                  <span className={styles.labelIcon} aria-hidden="true">
-                    <stage.icon size={22} />
+          <div className={styles.steps}>
+            <ol className={styles.labels}>
+              {stages.map((stage, index) => (
+                <li className={styles.label} data-tilt="4" key={stage.name}>
+                  <span className={styles.labelTray} data-part="tray">
+                    <span className={styles.labelIcon} aria-hidden="true">
+                      <stage.icon size={28} />
+                    </span>
+                    <span className={styles.labelIndex}>step {index + 1}</span>
                   </span>
-                  <span className={styles.labelIndex}>step {index + 1}</span>
-                </span>
-                <h3>{stage.name}</h3>
-                <p>{stage.text}</p>
-              </li>
-            ))}
-          </ol>
+                  <h3>{stage.name}</h3>
+                  <p>{stage.text}</p>
+                </li>
+              ))}
+            </ol>
+            <StepsDepth className={styles.stepsCanvas} />
+          </div>
         </section>
         ) : null}
 

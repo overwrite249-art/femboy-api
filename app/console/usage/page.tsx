@@ -14,6 +14,7 @@ import {
 	Loading,
 	Money,
 	PageHeader,
+	PageSteps,
 	Panel,
 	PersonOptions,
 	Pill,
@@ -86,6 +87,19 @@ const HINTS: Record<string, string> = {
 	ssrf_blocked: "The channel points at an address on a private network, which is refused.",
 }
 
+/** "2026-12" and -1 to "2026-11". */
+function monthsFrom(month: string, by: number): string {
+	const [year, number] = month.split("-").map(Number)
+	return new Date(Date.UTC(year, number - 1 + by, 1)).toISOString().slice(0, 7)
+}
+const monthName = (month: string) => new Date(month + "-01T00:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })
+/** Two years back; the arrow goes further, and what it reaches is listed too. */
+function monthChoices(chosen: string): string[] {
+	const now = utcMonth()
+	const list = Array.from({ length: 24 }, (_, index) => monthsFrom(now, -index))
+	return list.includes(chosen) ? list : [...list, chosen]
+}
+
 export default function UsagePage() {
 	const [month, setMonth] = useState(utcMonth)
 	const [status, setStatus] = useParam("status", "all")
@@ -105,7 +119,7 @@ export default function UsagePage() {
 	const byId = /^(req_|[0-9a-f]{16,})/i.test(search)
 	const filter = { bucket, status, userId: user, tokenId: token, channelId: channel, model: byId ? "" : search, requestId: byId ? search : "" }
 	const summary = useApi<{ summary: Summary; quotaPerUnit: number }>(bucket ? "/api/admin/usage/summary?bucket=" + bucket : null)
-	const log = useApi<Page>(bucket ? withQuery("/api/admin/usage", { ...filter, limit: SIZE + 1, skip: page * SIZE }) : null)
+	const log = useApi<Page>(bucket ? withQuery("/api/admin/usage", { ...filter, limit: SIZE + 1, skip: page * SIZE }) : null, { keep: true })
 	const people = usePeople()
 	const channels = useApi<{ channels: { _id: string; name: string }[] }>("/api/admin/channels?limit=200")
 	const data = summary.data?.summary
@@ -116,8 +130,7 @@ export default function UsagePage() {
 	const filtered = Boolean(search || user || token || channel || status !== "all")
 
 	function step(by: number) {
-		const [year, number] = month.split("-").map(Number)
-		const next = new Date(Date.UTC(year, number - 1 + by, 1)).toISOString().slice(0, 7)
+		const next = monthsFrom(month, by)
 		if (next <= utcMonth()) setMonth(next)
 	}
 	async function exportAll() {
@@ -162,7 +175,8 @@ export default function UsagePage() {
 					<>
 						<div className="month-step">
 							<button type="button" className="icon-btn" aria-label="Previous month" onClick={() => step(-1)}><ChevronLeft size={18} /></button>
-							<input type="month" aria-label="Month (UTC)" value={month} min="2020-01" max={utcMonth()} required onChange={(event) => { if (event.target.value) setMonth(event.target.value) }} />
+							{/* Firefox and Safari on a computer have no month field, only a box to type 2026-12 into. */}
+							<select aria-label="Month (UTC)" value={month} onChange={(event) => setMonth(event.target.value)}>{monthChoices(month).map((value) => <option key={value} value={value}>{monthName(value)}</option>)}</select>
 							<button type="button" className="icon-btn" aria-label="Next month" disabled={month >= utcMonth()} onClick={() => step(1)}><ChevronRight size={18} /></button>
 						</div>
 						<RefreshButton onClick={() => { summary.reload(); log.reload() }} loading={summary.loading || log.loading} />
@@ -190,7 +204,7 @@ export default function UsagePage() {
 			)}
 			<Panel
 				title="Requests"
-				actions={<button className="btn btn-small" type="button" disabled={!rows.length || Boolean(exporting)} onClick={exportAll}><Download size={15} />{exporting ? `Exporting ${formatNumber(exporting)}…` : "Export CSV"}</button>}
+				actions={<button className="btn btn-small" type="button" disabled={!rows.length} aria-busy={Boolean(exporting) || undefined} onClick={exportAll}><Download size={15} />{exporting ? `Exporting ${formatNumber(exporting)}…` : "Export CSV"}</button>}
 			>
 				<div className="toolbar">
 					<SearchInput value={query} onChange={setQuery} placeholder="Exact model or request ID…" />
@@ -199,7 +213,7 @@ export default function UsagePage() {
 					<span className="filter-control"><select aria-label="Filter by channel" value={channel} onChange={(event) => setChannel(event.target.value)}><option value="">Every channel</option>{(channels.data?.channels ?? []).map((row) => <option key={row._id} value={row._id}>{row.name}</option>)}</select></span>
 					{token ? <button type="button" className="pref-choice" aria-pressed="true" onClick={() => setToken("")}>One key only ✕</button> : null}
 				</div>
-				{!log.data ? (log.loading ? <Loading rows={8} /> : null) : rows.length ? (
+				{!log.data || (log.loading && !rows.length) ? (log.loading ? <Loading rows={8} /> : null) : rows.length ? (
 					<DataTable
 						label="Requests, newest first"
 						rows={rows}
@@ -214,7 +228,7 @@ export default function UsagePage() {
 							{ key: "tokens", label: "Tokens", num: true, render: (row) => <>{formatNumber((row.promptTokens ?? 0) + (row.completionTokens ?? 0))}<span className="hint">{formatNumber(row.completionTokens)} out</span></> },
 							{ key: "cost", label: "Cost", num: true, render: (row) => <Money quota={row.quota ?? 0} per={per} /> },
 							{ key: "time", label: "Took", num: true, render: (row) => ((row.elapsedMs ?? 0) / 1000).toFixed(1) + " s" },
-							{ key: "result", label: "Result", render: (row) => <Pill tone={row.status === "aborted" ? "idle" : httpTone(row.httpStatus)}>{row.status === "success" ? "ok" : row.status === "aborted" ? "stopped" : `${row.httpStatus ?? ""} ${row.errorCode?.replaceAll("_", " ") ?? "failed"}`}</Pill> },
+							{ key: "result", label: "Result", render: (row) => <Pill tone={row.status === "aborted" ? "idle" : httpTone(row.httpStatus)} quiet={row.status === "success"} dot={row.status === "success"}>{row.status === "success" ? "ok" : row.status === "aborted" ? "stopped" : `${row.httpStatus ?? ""} ${row.errorCode?.replaceAll("_", " ") ?? "failed"}`}</Pill> },
 						]}
 					/>
 				) : (
@@ -227,10 +241,7 @@ export default function UsagePage() {
 				{page > 0 || more ? (
 					<div className="pagination">
 						<span className="hint">{formatNumber(page * SIZE + 1)}–{formatNumber(page * SIZE + rows.length)}</span>
-						<div>
-							<button type="button" className="btn btn-small" disabled={page === 0 || log.loading} onClick={() => setPage(page - 1)}><ChevronLeft size={16} />Newer</button>
-							<button type="button" className="btn btn-small" disabled={!more || log.loading} onClick={() => setPage(page + 1)}>Older<ChevronRight size={16} /></button>
-						</div>
+						<PageSteps page={page} more={more} loading={log.loading} onPage={setPage} words={["Newer", "Older"]} />
 					</div>
 				) : null}
 			</Panel>

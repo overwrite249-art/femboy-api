@@ -193,6 +193,24 @@ export function RackDepth({ className, down, elected }: { className: string; dow
 	return <canvas ref={canvas} className={className} aria-hidden="true" />
 }
 
+/** The four steps; goes inside the element that holds the list of cards. */
+export function StepsDepth({ className }: { className: string }) {
+	const mode = useMode()
+	const canvas = useRef<HTMLCanvasElement>(null)
+	const near = useNear(canvas)
+	useScene(near ? mode : OFF, async (now) => {
+		const surface = canvas.current, box = surface?.parentElement
+		if (!surface || !box) return () => undefined
+		const { mountSteps } = await import("../depth/steps.ts")
+		return mountSteps({
+			box, canvas: surface,
+			trays: [...box.querySelectorAll<HTMLElement>("[data-part='tray']")], cards: [...box.querySelectorAll<HTMLElement>("li")],
+			insist: now.insist, still: now.still, onGone: () => undefined,
+		})
+	})
+	return <canvas ref={canvas} className={className} aria-hidden="true" />
+}
+
 /**
  * An illustration that becomes a soft 3D object. Give it the same props as an
  * <img>; the parent has to be positioned, because the canvas is laid over the

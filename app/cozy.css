@@ -282,7 +282,6 @@ kbd {
 .btn-primary,
 :root[data-theme="light"] .btn-primary {
 	color: var(--on-accent);
-	box-shadow: 0 3px 0 var(--accent-shadow);
 }
 
 @media (prefers-color-scheme: light) {
@@ -291,21 +290,10 @@ kbd {
 	}
 }
 
-.btn-primary:hover:not(:disabled) {
-	transform: translateY(-1px);
-	box-shadow: 0 4px 0 var(--accent-shadow);
-}
-
-.btn-primary:active:not(:disabled) {
-	transform: translateY(2px);
-	box-shadow: 0 1px 0 var(--accent-shadow);
-}
-
 .btn-danger-solid {
 	background: #b3172f;
 	border-color: #b3172f;
 	color: #fff;
-	box-shadow: 0 3px 0 #6e0d1d;
 }
 
 .btn-danger-solid:hover:not(:disabled) {
@@ -486,7 +474,7 @@ kbd {
 
 .avatar {
 	background: var(--nav-active);
-	color: var(--accent);
+	color: color-mix(in srgb, var(--accent) 84%, var(--text));
 	font-family: var(--font-display);
 	font-weight: 400;
 	font-size: 16px;
@@ -669,8 +657,12 @@ kbd {
 }
 
 .panel-head {
+	/* As tall with a title alone as with a link beside it, so that two
+	   panels in a row keep their stitching on one line. */
+	min-height: 71px;
 	border-bottom: 2px dashed var(--stitch);
 }
+@media (max-width: 760px) { .panel-head { min-height: 58px; } }
 
 .panel-title {
 	font-size: 18px;
@@ -888,6 +880,8 @@ textarea:focus {
 	font-weight: 600;
 }
 
+.auth-error::first-letter { text-transform: uppercase; }
+
 .skeleton {
 	border-radius: 999px;
 }
@@ -969,6 +963,9 @@ textarea:focus {
 
 .code-tabs {
 	gap: 6px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
 }
 
 .code-tabs button {
@@ -1043,7 +1040,7 @@ textarea:focus {
 	color: var(--text);
 }
 
-.docs-section h2 {
+.docs-section > h2 {
 	font-size: 24px;
 }
 
@@ -1238,7 +1235,6 @@ textarea:focus {
 .welcome .btn:hover:not(:disabled) {
 	background: var(--banner-btn);
 	border-color: var(--banner-btn-border);
-	transform: translateY(-1px);
 }
 
 .welcome .btn-primary,
@@ -1246,7 +1242,6 @@ textarea:focus {
 	background: var(--banner-primary);
 	border-color: var(--banner-primary);
 	color: var(--banner-primary-text);
-	box-shadow: 0 3px 0 var(--banner-primary-shadow);
 }
 
 .welcome .btn:focus-visible {
@@ -1530,8 +1525,14 @@ textarea:focus {
 	}
 
 	.welcome {
-		grid-template-columns: minmax(0, 1fr) minmax(200px, 320px);
+		/* The words come first: the desk shrinks before a name is broken up. */
+		grid-template-columns: minmax(min(100%, 330px), 1fr) minmax(0, 320px);
 		padding: 48px 32px 0;
+	}
+
+	.welcome::after {
+		width: 440px;
+		height: 280px;
 	}
 
 	.welcome h1 {
@@ -1562,6 +1563,30 @@ textarea:focus {
 		width: 140px;
 		align-self: flex-end;
 		margin-top: -12px;
+	}
+}
+
+/* The steps' two columns need more room than a tablet has: the text got the
+   narrow end of what was left. */
+@media (max-width: 960px) {
+	.guide-steps li {
+		grid-template-columns: 2.75rem minmax(0, 1fr);
+		gap: 6px 20px;
+	}
+
+	.guide-steps li > p {
+		grid-column: 2;
+		grid-row: auto;
+	}
+}
+
+@media (min-width: 561px) and (max-width: 1060px) {
+	.guide .page-heading {
+		flex-direction: row;
+	}
+
+	.guide-art {
+		margin-top: 0;
 	}
 }
 
@@ -1775,7 +1800,8 @@ textarea:focus {
 .dialog:not(.sheet):not(.mobile-navigation)[open] { animation: pop-in 0.24s cubic-bezier(0.2, 1.2, 0.4, 1); }
 .dialog[open]::backdrop { animation: fade-in 0.2s ease-out; }
 .dialog { overscroll-behavior: contain; }
-.command-search input:focus-visible { outline: none; }
+.command-search input:focus-visible,
+.dialog-head h2:focus-visible { outline: none; }
 
 @keyframes pop-in { from { opacity: 0; transform: translateY(14px) scale(0.96); } }
 @keyframes fade-in { from { opacity: 0; } }
@@ -1785,8 +1811,6 @@ textarea:focus {
 .toast { animation: toast-in 0.26s cubic-bezier(0.2, 1.2, 0.4, 1); }
 .toast[data-tone="bad"] { background: #b3172f; color: #fff; }
 .toast[data-tone="bad"] > svg { color: #ffd3da; }
-
-.btn:active:not(:disabled) { transform: translateY(1px); }
 
 .auth-ok {
 	padding: 12px 14px;

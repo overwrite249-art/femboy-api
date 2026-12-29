@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
@@ -139,15 +139,13 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 		}
 	}, [router, pathname, recheck, refreshSession])
 	useEffect(() => {
-		try {
-			setCompact(localStorage.getItem("femboy-ui-sidebar") === "compact")
-		} catch {
-			/* optional */
-		}
 		const keyboard = (event: KeyboardEvent) => {
 			// By position as well: on a Ukrainian layout the same key types "л".
 			if ((event.metaKey || event.ctrlKey) && (event.code === "KeyK" || event.key.toLowerCase() === "k")) {
 				event.preventDefault()
+				// Not on top of a form or a question: going somewhere else from
+				// there would throw away what is in it.
+				if ([...document.querySelectorAll("dialog[open]")].some((dialog) => !dialog.matches(".command-dialog, .mobile-navigation"))) return
 				setQuery("")
 				setSelected(0)
 				setPalette((value) => !value)
@@ -159,6 +157,17 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		if (palette) searchRef.current?.focus()
 	}, [palette])
+	// Before the first paint of the console, so the page does not slide over.
+	useLayoutEffect(() => {
+		let saved: string | null = null
+		try {
+			saved = localStorage.getItem("femboy-ui-sidebar")
+		} catch {
+			/* optional */
+		}
+		// On a tablet the full menu takes a third of the screen, so it starts folded.
+		setCompact(saved ? saved === "compact" : window.matchMedia("(max-width: 1000px)").matches)
+	}, [])
 	const admin = user?.role === "root" || user?.role === "admin"
 	const nav = NAV.filter(
 		(entry) =>
@@ -166,6 +175,17 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	).map((entry) => (entry.brief && (entry.member ? !admin : user?.role !== "root") ? { ...entry, description: entry.brief } : entry))
 	const current = NAV.find((entry) => active(pathname, entry.href))
 	const allowed = !current || nav.some((entry) => entry.href === current.href)
+	const pageName = current?.label
+	useEffect(() => {
+		// Every console page had the same name in the tab bar and the history.
+		if (!pageName) return
+		const before = document.title, ours = `${pageName} · ${siteName}`
+		document.title = ours
+		return () => {
+			// The next page may have put its own name there already.
+			if (document.title === ours) document.title = before
+		}
+	}, [pageName, siteName])
 	const go = (href: string) => {
 		setPalette(false)
 		router.push(href)
@@ -253,7 +273,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 				</Link>
 				<div className="deployment nav-copy">
 					<span className="deployment-label">Deployment</span>
-					<span className="deployment-host">{host || "\u2026"}</span>
+					<span className="deployment-host" title={host || undefined}>{host || "\u2026"}</span>
 				</div>
 				<nav className="nav" aria-label="Main navigation">
 					{["Workspace", "Manage", "System"].map((group) =>
@@ -299,7 +319,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 							</span>
 						</Link>
 						<button
-							className="icon-btn nav-copy"
+							className="icon-btn"
 							type="button"
 							onClick={leave}
 							disabled={leaving}
@@ -434,6 +454,12 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 						<Search size={21} />
 						<input
 							ref={searchRef}
+							role="combobox"
+							aria-expanded="true"
+							aria-controls="command-results"
+							aria-activedescendant={results[selected] ? "command-item-" + selected : undefined}
+							autoComplete="off"
+							spellCheck={false}
 							aria-label="Search pages and actions"
 							placeholder={admin ? "Pages, people, keys, channels…" : "Pages and actions…"}
 							value={query}
@@ -442,10 +468,14 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 								setSelected(0)
 							}}
 							onKeyDown={(event) => {
+								// While a word is being composed the keys belong to it.
+								if (event.nativeEvent.isComposing) return
 								if (event.key === "ArrowDown") {
 									event.preventDefault()
+									// Never below the first: with nothing found yet, that left
+									// Enter without a result when some came in.
 									setSelected((value) =>
-										Math.min(value + 1, results.length - 1),
+										Math.max(0, Math.min(value + 1, results.length - 1)),
 									)
 								}
 								if (event.key === "ArrowUp") {
@@ -459,19 +489,22 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 							}}
 						/>
 					</div>
-					<div className="command-results">
+					<div className="command-results" id="command-results" role="listbox" aria-label="Results">
 						{results.length ? (
 							results.map((entry, index) => (
 								<button
 									id={"command-item-" + index}
 									key={entry.key}
 									type="button"
+									role="option"
+									aria-selected={selected === index}
+									tabIndex={-1}
 									className={
 										selected === index
 											? "command-result selected"
 											: "command-result"
 									}
-									onFocus={() => setSelected(index)}
+									onPointerMove={() => setSelected(index)}
 									onClick={entry.run}
 								>
 									<entry.icon size={20} />

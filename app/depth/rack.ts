@@ -141,7 +141,7 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 				cat.stop = Math.min(cat.stop, garments.filter((garment) => garment.row === 0).length - 1)
 				sit()
 			}
-			bead.x.x = arrived < 0 && !still ? rails[0].left - 40 : beadStop(Math.max(0, elected))
+			bead.x.x = arrived < 0 && !still ? rails[0].left + 16 : beadStop(Math.max(0, elected))
 			bead.y = garments[elected]?.rail ?? rails[0].y
 		},
 
@@ -160,7 +160,7 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 				if (bead.falling) {
 					bead.falling = false
 					bead.fall = 0
-					bead.x.x = rails[0].left - 40
+					bead.x.x = rails[0].left + 16
 					bead.x.v = 0
 				}
 				const before = bead.x.x

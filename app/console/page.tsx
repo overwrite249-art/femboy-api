@@ -211,7 +211,7 @@ function OperatorHome() {
 					</>
 				}
 			/>
-			<ErrorNote message={overview.error} />
+			<ErrorNote message={overview.error} retry={data ? undefined : overview.reload} />
 			{!data || !summary ? (
 				overview.loading ? <Loading rows={6} /> : null
 			) : (
@@ -233,8 +233,10 @@ function OperatorHome() {
 					</section>
 					<section className="section" aria-label="This month">
 						<div className="section-head">
-							<h2 className="section-title">This month</h2>
-							<span className="section-note">{new Date(data.month.slice(0, 4) + "-" + data.month.slice(4) + "-01T00:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}, UTC</span>
+							<div className="section-name">
+								<h2 className="section-title">This month</h2>
+								<span className="section-note">{new Date(data.month.slice(0, 4) + "-" + data.month.slice(4) + "-01T00:00:00Z").toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}, UTC</span>
+							</div>
 							<RefreshButton onClick={overview.reload} loading={overview.loading} />
 						</div>
 						<div className="cards cards-with-cat">
@@ -242,7 +244,7 @@ function OperatorHome() {
 							<StatCard label="Spend" value={<CountUp value={summary.usd * 100} format={(cents) => formatUsd(cents / 100)} />} sub={`${formatNumber(summary.quota)} quota units`} />
 							<StatCard label="Tokens" value={<CountUp value={summary.promptTokens + summary.completionTokens} format={formatNumber} />} sub={`${formatNumber(summary.promptTokens)} in · ${formatNumber(summary.completionTokens)} out`} />
 							<StatCard label="Failed" value={formatPercent(summary.errors, summary.requests)} sub={summary.requests ? `${formatNumber(summary.errors)} requests` : "No traffic yet"} />
-							<CatRoute along=".card" className="cat-on-cards" color="ginger" start={1} height={34} />
+							<CatRoute along=".card" className="cat-on-cards" color="ginger" start={1} height={18} />
 						</div>
 					</section>
 					<section className="section">

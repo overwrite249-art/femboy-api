@@ -271,7 +271,7 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 			}
 			setLetters()
 			if (cat) {
-				cat.actor.size = clamp(width * 0.095, 74, 128)
+				cat.actor.size = clamp(width * 0.095, 56, 128)
 				const free = seats()
 				if (!free.length) perch = -1
 				else sit(free.includes(perch) ? perch : free[Math.floor(free.length / 2)])

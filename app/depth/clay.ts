@@ -31,6 +31,12 @@ export const limb = (a: readonly [number, number, number], b: readonly [number, 
 	}
 }
 
+/** A box with rounded edges; the half sizes include the rounding. */
+export const block = (cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, round: number): Solid => (x, y, z) => {
+	const px = Math.abs(x - cx) - hx + round, py = Math.abs(y - cy) - hy + round, pz = Math.abs(z - cz) - hz + round
+	return Math.hypot(Math.max(px, 0), Math.max(py, 0), Math.max(pz, 0)) + Math.min(Math.max(px, py, pz), 0) - round
+}
+
 /** Joins solids with a rounded seam `k` wide. */
 export const blend = (k: number, ...parts: Solid[]): Solid => (x, y, z) => {
 	let d = parts[0](x, y, z)

@@ -25,7 +25,7 @@ export default function RedemptionPage() {
 	const [batch, setBatch] = useState("")
 	const [page, setPage] = useState(0)
 	useEffect(() => setPage(0), [status, batch])
-	const list = useApi<{ codes: Code[]; total: number; quotaPerUnit: number }>(withQuery("/api/admin/redemption", { status, batch, limit: SIZE, skip: page * SIZE }))
+	const list = useApi<{ codes: Code[]; total: number; quotaPerUnit: number }>(withQuery("/api/admin/redemption", { status, batch, limit: SIZE, skip: page * SIZE }), { keep: true })
 	const confirm = useConfirm()
 	const notify = useToast()
 	const [fresh, setFresh] = useState<Batch | null>(null)
@@ -107,16 +107,17 @@ export default function RedemptionPage() {
 						</>
 					) : null}
 				</div>
-				{!list.data ? (list.loading ? <Loading rows={5} /> : null) : rows.length ? (
+				{!list.data || (list.loading && !rows.length) ? (list.loading ? <Loading rows={5} /> : null) : rows.length ? (
 					<DataTable
 						label="Credit codes, newest first"
 						rows={rows}
 						busy={list.loading}
 						rowKey={(row) => row._id}
+						resting={(row) => row.status !== "unused"}
 						columns={[
 							{ key: "code", label: "Code", render: (row) => <><code>{row.codePrefix ?? ""}…</code>{row.batchId ? <button type="button" className="link-button small" onClick={() => setBatch(row.batchId ?? "")}>batch {row.batchId.slice(0, 6)}</button> : null}</> },
 							{ key: "value", label: "Worth", num: true, render: (row) => <Money quota={row.quota} per={per} /> },
-							{ key: "state", label: "State", render: (row) => <Pill tone={row.status === "disabled" ? "idle" : statusTone(row.status)} dot>{row.status === "used" ? "redeemed" : row.status === "disabled" ? "revoked" : row.expiresAt && new Date(row.expiresAt) < new Date() ? "expired" : "unused"}</Pill> },
+							{ key: "state", label: "State", render: (row) => <Pill tone={row.status === "disabled" ? "idle" : statusTone(row.status)} dot quiet={row.status === "unused"}>{row.status === "used" ? "redeemed" : row.status === "disabled" ? "revoked" : row.expiresAt && new Date(row.expiresAt) < new Date() ? "expired" : "unused"}</Pill> },
 							{ key: "by", label: "Redeemed by", render: (row) => (row.usedBy ? <>{row.usedByName ?? "deleted user"}<span className="hint">{formatDate(row.usedAt)}</span></> : <span className="hint">nobody</span>) },
 							{ key: "made", label: "Made", render: (row) => <span className="hint">{formatDate(row.createdAt)}{row.expiresAt ? <><br />until {formatDate(row.expiresAt)}</> : null}</span> },
 							{ key: "do", label: "", plain: true, num: true, render: (row) => (row.status === "unused" ? <div className="row-actions"><button type="button" className="icon-btn icon-danger" title="Revoke" aria-label={`Revoke code ${row.codePrefix}`} disabled={busy} onClick={() => revoke("/api/admin/redemption/" + row._id, `Revoke ${row.codePrefix}…?`)}><Ban size={16} /></button></div> : null) },
@@ -136,7 +137,7 @@ export default function RedemptionPage() {
 					<form onSubmit={create}>
 						<div className="dialog-body">
 							<ErrorNote message={formError} />
-							<div className="field"><label htmlFor="code-count">How many?</label><input id="code-count" type="number" min={1} max={500} step={1} required value={form.count} onChange={(event) => setForm({ ...form, count: event.target.value })} /><span className="hint">Up to 500 at a time.</span></div>
+							<div className="field"><label htmlFor="code-count">How many?</label><input id="code-count" data-autofocus type="number" min={1} max={500} step={1} required value={form.count} onChange={(event) => setForm({ ...form, count: event.target.value })} /><span className="hint">Up to 500 at a time.</span></div>
 							<AmountField label="Worth, each" per={per} units={form.quota} required onChange={(quota) => setForm({ ...form, quota })} presets={[1, 5, 10, 25]} hint={form.quota && Number(form.count) > 0 ? `${formatUsd(quotaToUsd(form.quota * Number(form.count), per))} in total.` : undefined} />
 							<div className="field"><label htmlFor="code-expiry">Valid until <span className="hint">(optional)</span></label><input id="code-expiry" type="datetime-local" value={form.expiresAt} onChange={(event) => setForm({ ...form, expiresAt: event.target.value })} /></div>
 						</div>
