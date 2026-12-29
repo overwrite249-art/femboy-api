@@ -198,7 +198,8 @@
 
 .hero {
   position: relative;
-  overflow: hidden;
+  /* Not "hidden": that can still be scrolled from the inside. */
+  overflow: clip;
   background: var(--coral);
   padding-bottom: clamp(130px, 15.5vw, 236px);
 }
@@ -608,8 +609,8 @@
 
 .rail {
   position: relative;
-  /* Headroom for the cat that hops along the bar. */
-  margin-top: 50px;
+  /* Headroom for the cat: sitting on the bar it must not cover the request. */
+  margin-top: 92px;
 }
 
 .railBar {
@@ -915,9 +916,9 @@
 .rackCanvas {
   position: absolute;
   z-index: 1;
-  inset: -70px -40px -30px;
+  inset: -150px -40px -30px;
   width: calc(100% + 80px);
-  height: calc(100% + 100px);
+  height: calc(100% + 180px);
   pointer-events: none;
 }
 
@@ -959,67 +960,91 @@
   gap: 22px;
 }
 
-.label {
+.steps {
   position: relative;
-  min-width: 0;
-  padding: 26px 24px 30px;
-  border-radius: 18px;
-  background: var(--paper);
-  box-shadow: var(--lift);
-  --lean: -1deg;
 }
 
-.label:nth-child(even) {
-  --lean: 0.8deg;
-}
-
-.label::after {
-  content: "";
+/* The 3D version; see app/depth/steps.ts. It reaches past the cards so that
+   nothing that jumps is cut off. */
+.stepsCanvas {
   position: absolute;
-  inset: 7px;
-  border: 1.5px dashed var(--stitch);
-  border-radius: 12px;
+  z-index: 2;
+  inset: -90px -28px -20px;
+  width: calc(100% + 56px);
+  height: calc(100% + 110px);
   pointer-events: none;
 }
 
-.labelTop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px 12px;
-  margin-bottom: 26px;
+.label {
+  position: relative;
+  min-width: 0;
+  padding: 12px 12px 28px;
+  border-radius: 24px;
+  background: var(--paper);
+  box-shadow: var(--lift);
+  transition: box-shadow 0.25s;
+  --tray: var(--blush-deep);
+}
+
+.label:nth-child(2) {
+  --tray: var(--olive-soft);
+}
+
+.label:nth-child(3) {
+  --tray: var(--lavender);
+}
+
+.label:nth-child(4) {
+  --tray: #ffe7c7;
+}
+
+/* The card the request is on, in the same red as the elected channel. */
+.label[data-now] {
+  box-shadow: 0 0 0 3px var(--berry), var(--lift);
+}
+
+/* Cut into the card, so whatever stands in it comes out towards you. */
+.labelTray {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 134px;
+  margin-bottom: 22px;
+  border-radius: 14px;
+  background: linear-gradient(var(--tray) 72%, color-mix(in srgb, var(--tray) 88%, var(--ink)) 72%);
+  box-shadow: inset 0 5px 9px -3px rgba(42, 37, 80, 0.36), inset 0 -2px 0 rgba(255, 255, 255, 0.75);
 }
 
 .labelIcon {
-  width: 50px;
-  height: 50px;
-  border-radius: 16px;
+  width: 66px;
+  height: 66px;
+  border-radius: 20px;
   display: grid;
   place-items: center;
   border: 2px solid var(--ink);
-  background-color: var(--blush-deep);
-  background-image: linear-gradient(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0) 60%);
-  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.9), inset 0 -4px 0 rgba(42, 37, 80, 0.12), 0 5px 0 var(--ink), 0 12px 12px -4px rgba(42, 37, 80, 0.35);
+  background: linear-gradient(#fff, var(--tray));
+  box-shadow: inset 0 -4px 0 rgba(42, 37, 80, 0.12), 0 6px 0 var(--ink), 0 14px 12px -4px rgba(42, 37, 80, 0.35);
   color: var(--ink);
 }
 
-.label:nth-child(2) .labelIcon {
-  background-color: var(--olive-soft);
-}
-
-.label:nth-child(3) .labelIcon {
-  background-color: var(--lavender);
-}
-
-.label:nth-child(4) .labelIcon {
-  background-color: #ffe7c7;
+.steps[data-depth="on"] .labelIcon {
+  opacity: 0;
 }
 
 .labelIndex {
+  position: absolute;
+  top: 9px;
+  right: 14px;
   font-family: var(--hand);
-  font-size: 24px;
+  font-size: 23px;
   font-weight: 600;
+  line-height: 1;
   color: var(--berry-text);
+}
+
+.label h3,
+.label p {
+  padding-inline: 12px;
 }
 
 .label h3 {
@@ -1613,6 +1638,8 @@
 
 .closingInner .heroActions {
   justify-content: center;
+  /* The cat on the buttons needs its headroom under the title. */
+  margin-top: 72px;
 }
 
 /* ------------------------------------------------------------ footer */
@@ -1826,8 +1853,9 @@
     font-size: 16px;
   }
 
+  /* Tall enough for the whole tag, barcode included. */
   .heroArt {
-    height: 520px;
+    height: 590px;
   }
 
   .heroSweater {
@@ -1851,11 +1879,11 @@
   }
 
   .heroWordmark {
-    font-size: 31vw;
+    font-size: 28vw;
   }
 
   .hero {
-    padding-bottom: 24vw;
+    padding-bottom: 36vw;
   }
 
   .section {
@@ -1908,7 +1936,13 @@
   }
 
   .tag {
-    padding: 28px 10px 14px;
+    width: calc(100% - 6px);
+    padding: 28px 8px 14px;
+    transform: rotate(-1.2deg);
+  }
+
+  .hanger:nth-child(even) .tag {
+    transform: rotate(1deg);
   }
 
   .tag strong {
@@ -1993,6 +2027,11 @@
     margin-top: 96px;
     padding: 96px 0 84px;
   }
+
+  /* No cat up here on a phone, see closing.ts. */
+  .closingInner .heroActions {
+    margin-top: 36px;
+  }
 }
 
 @media (max-width: 400px) {
@@ -2006,7 +2045,7 @@
   }
 
   .heroTag {
-    right: -6px;
+    right: 8px;
     width: 190px;
   }
 
@@ -2040,7 +2079,6 @@
 @supports (animation-timeline: view()) {
   @media (prefers-reduced-motion: no-preference) {
     .sectionHead,
-    .label,
     .ownershipCard,
     .providerList li,
     .faqList > *,
@@ -2050,18 +2088,12 @@
       animation-range: entry 0% entry 42%;
     }
 
-    .label:nth-child(2),
     .ownershipCard:nth-child(2) {
       animation-range: entry 6% entry 48%;
     }
 
-    .label:nth-child(3),
     .ownershipCard:nth-child(3) {
       animation-range: entry 12% entry 54%;
-    }
-
-    .label:nth-child(4) {
-      animation-range: entry 18% entry 60%;
     }
   }
 }

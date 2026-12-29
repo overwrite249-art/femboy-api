@@ -73,6 +73,7 @@ export default function UsersPage() {
 	useEffect(() => setPage(0), [search, role, status, sort])
 	const list = useApi<{ users: User[]; total: number; quotaPerUnit: number }>(
 		withQuery("/api/admin/users", { limit: SIZE, skip: page * SIZE, q: search, role, status, sort }),
+		{ keep: true },
 	)
 	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
 	useEffect(() => setPicked(new Set()), [search, role, status, sort, page])
@@ -181,7 +182,7 @@ export default function UsersPage() {
 						<button type="button" className="link-button" onClick={() => setPicked(new Set())}>Clear</button>
 					</div>
 				) : null}
-				{!list.data ? (
+				{!list.data || (list.loading && !rows.length) ? (
 					list.loading ? <Loading rows={6} /> : null
 				) : rows.length ? (
 					<DataTable
@@ -191,6 +192,7 @@ export default function UsersPage() {
 						rowKey={(user) => user._id}
 						openLabel={(user) => user.username}
 						onOpen={(user) => setOpen(user._id)}
+						resting={(user) => user.status !== "enabled"}
 						selected={picked}
 						onSelect={setPicked}
 						selectable={(user) => manageable(user) && user._id !== session?.id && user.status !== "deleted"}
@@ -201,12 +203,12 @@ export default function UsersPage() {
 									<span><strong>{user.displayName || user.username}</strong><span className="hint">@{user.username}{user._id === session?.id ? ", you" : ""}</span></span>
 								</span>
 							) },
-							{ key: "role", label: "Role", render: (user) => <Pill tone={user.role === "user" ? "idle" : "info"}>{user.role}</Pill> },
+							{ key: "role", label: "Role", render: (user) => <Pill tone={user.role === "user" ? "idle" : "info"} quiet={user.role === "user"}>{user.role}</Pill> },
 							{ key: "balance", label: "Balance", num: true, render: (user) => <span data-empty={user.quota <= 0 || undefined} className="balance"><Money quota={user.quota} per={per} /></span> },
 							{ key: "used", label: "Spent", num: true, render: (user) => <><Money quota={user.usedQuota} per={per} /><span className="hint">{formatNumber(user.requestCount)} requests</span></> },
 							{ key: "keys", label: "Keys", num: true, render: (user) => formatNumber(user.keys) },
 							{ key: "group", label: "Group", render: (user) => <code>{user.group}</code> },
-							{ key: "state", label: "State", render: (user) => <Pill tone={statusTone(user.status)} dot>{user.status === "enabled" ? "on" : user.status === "disabled" ? "off" : "deleted"}</Pill> },
+							{ key: "state", label: "State", render: (user) => <Pill tone={statusTone(user.status)} dot quiet={user.status === "enabled"}>{user.status === "enabled" ? "on" : user.status === "disabled" ? "off" : "deleted"}</Pill> },
 						]}
 					/>
 				) : (
@@ -235,7 +237,7 @@ export default function UsersPage() {
 							<div className="form">
 								<div className="field">
 									<label htmlFor="new-username">Username</label>
-									<input id="new-username" required maxLength={64} value={creating.username} placeholder="olha" onChange={(event) => setCreating({ ...creating, username: event.target.value })} />
+									<input id="new-username" data-autofocus required maxLength={64} value={creating.username} placeholder="olha" onChange={(event) => setCreating({ ...creating, username: event.target.value })} />
 								</div>
 								<div className="field">
 									<label htmlFor="new-display">Name shown</label>
@@ -279,7 +281,7 @@ export default function UsersPage() {
 							) : (
 								<div className="field">
 									<label htmlFor="bulk-group">Group</label>
-									<input id="bulk-group" required maxLength={64} value={bulkGroup} onChange={(event) => setBulkGroup(event.target.value)} />
+									<input id="bulk-group" data-autofocus required maxLength={64} value={bulkGroup} onChange={(event) => setBulkGroup(event.target.value)} />
 									<span className="hint">Decides which channels they reach and what discount they get.</span>
 								</div>
 							)}
@@ -424,7 +426,7 @@ function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; o
 					<div className="sheet-facts">
 						<Pill tone={user.role === "user" ? "idle" : "info"}>{user.role}</Pill>
 						<span className="hint">@{user.username} · joined {formatDay(user.createdAt)}{user.lastLoginAt ? ` · last signed in ${formatDate(user.lastLoginAt)}` : " · never signed in"}</span>
-						{!self && user.status !== "deleted" ? <Switch bare checked={user.status === "enabled"} disabled={busy || !allowed} onChange={toggle} label={`${user.username} is on`} /> : null}
+						{!self && user.status !== "deleted" ? <Switch bare checked={user.status === "enabled"} disabled={!allowed} onChange={toggle} label={`${user.username} is on`} /> : null}
 					</div>
 					<div className="sheet-tabs"><Segmented label="Section" value={tab} options={TABS} onChange={setTab} /></div>
 					<div className="dialog-body">
@@ -493,7 +495,7 @@ function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; o
 								<>
 									<ul className="mini-list">
 										{usage.data.usage.map((row) => (
-											<li key={row.requestId}><Pill tone={httpTone(row.httpStatus)}>{row.httpStatus}</Pill><span><code>{row.model}</code><small>{row.errorCode?.replaceAll("_", " ") ?? formatDate(row.createdAt)}</small></span><Money quota={row.quota} per={per} /></li>
+											<li key={row.requestId}><Pill tone={httpTone(row.httpStatus)} quiet={row.httpStatus >= 200 && row.httpStatus < 300}>{row.httpStatus}</Pill><span><code>{row.model}</code><small>{row.errorCode?.replaceAll("_", " ") ?? formatDate(row.createdAt)}</small></span><Money quota={row.quota} per={per} /></li>
 										))}
 									</ul>
 									<Link className="subtle-link" href={"/console/usage?user=" + user._id}>All of their requests</Link>

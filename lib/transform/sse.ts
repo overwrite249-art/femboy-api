@@ -100,12 +100,22 @@ export type SseParser = {
 export function createSseParser(options: SseParserOptions = {}): SseParser {
 	const maxLineBytes = options.maxLineBytes ?? config.maxSseLineBytes
 	let buffer = ""
+	let bufferBytes = 0
 	let dataLines: string[] = []
 	let eventName: string | null = null
 	let lastId: string | null = null
 	let retry: number | null = null
 	let pending = false
 	let eventBytes = 0
+	/** Whether the held text ends in a CR, which may be half of a CRLF. */
+	let endsInCr = false
+
+	function assertHeldSize(): void {
+		if (bufferBytes <= maxLineBytes) return
+		buffer = ""
+		bufferBytes = 0
+		throw payloadTooLarge(`upstream sent an SSE line over ${maxLineBytes} bytes`)
+	}
 
 	function dispatch(out: SseEvent[]): void {
 		if (!pending) return
@@ -179,6 +189,14 @@ export function createSseParser(options: SseParserOptions = {}): SseParser {
 	return {
 		push(chunk: string): SseEvent[] {
 			const out: SseEvent[] = []
+			// The middle of a long line, such as an image. Searching all of it
+			// again for every chunk would take time quadratic in its length.
+			if (!endsInCr && !/[\r\n]/.test(chunk)) {
+				buffer += chunk
+				bufferBytes += Buffer.byteLength(chunk, "utf8")
+				assertHeldSize()
+				return out
+			}
 			buffer += chunk
 
 			let index = buffer.search(/\r\n|\n|\r/)
@@ -193,10 +211,9 @@ export function createSseParser(options: SseParserOptions = {}): SseParser {
 			}
 
 			// Nothing has terminated the line yet. Bound what is held.
-			if (Buffer.byteLength(buffer.replace(/\r$/, ""), "utf8") > maxLineBytes) {
-				buffer = ""
-				throw payloadTooLarge(`upstream sent an SSE line over ${maxLineBytes} bytes`)
-			}
+			endsInCr = buffer.endsWith("\r")
+			bufferBytes = Buffer.byteLength(buffer, "utf8") - (endsInCr ? 1 : 0)
+			assertHeldSize()
 			return out
 		},
 
@@ -205,6 +222,8 @@ export function createSseParser(options: SseParserOptions = {}): SseParser {
 			if (buffer.length > 0) {
 				const line = buffer.replace(/\r$/, "")
 				buffer = ""
+				bufferBytes = 0
+				endsInCr = false
 				handleLine(line, out)
 			}
 			// The specification discards an unterminated final block. A gateway
@@ -273,6 +292,39 @@ export function sseEventStream(
 			} catch (error) {
 				reader.cancel().catch(() => undefined)
 				controller.error(error)
+			}
+		},
+		cancel(reason) {
+			void reader.cancel(reason).catch(() => {})
+		},
+	})
+}
+
+/**
+ * A finished event stream as one JSON array, element by element. This is how
+ * Gemini streams to a client that did not ask for events.
+ */
+export function jsonArrayStream(
+	source: ReadableStream<Uint8Array>,
+	options: SseParserOptions = {},
+): ReadableStream<Uint8Array> {
+	const reader = sseEventStream(source, options).getReader()
+	const encoder = new TextEncoder()
+	let separator = "["
+
+	return new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			for (;;) {
+				const { done, value } = await reader.read()
+				if (done) {
+					controller.enqueue(encoder.encode(separator === "[" ? "[]" : "]"))
+					controller.close()
+					return
+				}
+				if (value.data === "") continue
+				controller.enqueue(encoder.encode(separator + value.data))
+				separator = ",\r\n"
+				return
 			}
 		},
 		cancel(reason) {

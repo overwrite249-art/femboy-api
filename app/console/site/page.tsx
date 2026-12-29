@@ -96,6 +96,14 @@ export default function SiteSettingsPage() {
 
 	const dirty = Boolean(form && base && Object.keys(changedFields(form, base)).length)
 
+	useEffect(() => {
+		if (!dirty) return
+		// Closing the tab or reloading asks first while something is not saved.
+		const ask = (event: BeforeUnloadEvent) => event.preventDefault()
+		window.addEventListener("beforeunload", ask)
+		return () => window.removeEventListener("beforeunload", ask)
+	}, [dirty])
+
 	async function save(event?: FormEvent) {
 		event?.preventDefault()
 		if (!form || !base || pending.current) return

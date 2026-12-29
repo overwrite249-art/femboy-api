@@ -70,6 +70,7 @@ export default function TokensPage() {
 	useEffect(() => setPage(0), [search, status, owner])
 	const list = useApi<{ tokens: Token[]; total: number; quotaPerUnit: number }>(
 		withQuery("/api/admin/tokens", { limit: SIZE, skip: page * SIZE, q: search, status, userId: owner }),
+		{ keep: true },
 	)
 	const people = usePeople()
 	const served = useApi<{ models: string[] }>("/api/admin/models")
@@ -198,7 +199,7 @@ export default function TokensPage() {
 						</select>
 					</span>
 				</div>
-				{!list.data ? (
+				{!list.data || (list.loading && !rows.length) ? (
 					list.loading ? <Loading rows={5} /> : null
 				) : rows.length ? (
 					<DataTable
@@ -208,11 +209,12 @@ export default function TokensPage() {
 						rowKey={(token) => token._id}
 						openLabel={(token) => token.name}
 						onOpen={edit}
+						resting={(token) => keyState(token) !== "on"}
 						columns={[
 							{ key: "name", label: "Key", render: (token) => <><strong>{token.name}</strong><span className="hint mono">{token.masked}</span></> },
 							{ key: "on", label: "On", render: (token) => (
 								<div className="state-cell">
-									<Switch bare checked={token.status === "enabled"} disabled={busy} label={`${token.name} is on`} onChange={(on) => run(() => api.patch("/api/admin/tokens/" + token._id, { status: on ? "enabled" : "disabled" }), `${token.name} is ${on ? "on" : "off"}.`)} />
+									<Switch bare checked={token.status === "enabled"} label={`${token.name} is on`} onChange={(on) => run(() => api.patch("/api/admin/tokens/" + token._id, { status: on ? "enabled" : "disabled" }), `${token.name} is ${on ? "on" : "off"}.`)} />
 									{keyState(token) === "expired" ? <Pill tone="warn">expired</Pill> : null}
 								</div>
 							) },
@@ -256,7 +258,7 @@ export default function TokensPage() {
 							) : (
 								<div className="field">
 									<label htmlFor="key-owner">Whose balance does it spend?</label>
-									<select id="key-owner" required value={form.userId} onChange={(event) => set({ userId: event.target.value })}>
+									<select id="key-owner" data-autofocus={!form.userId || undefined} required value={form.userId} onChange={(event) => set({ userId: event.target.value })}>
 										<option value="">Choose a person</option>
 										<PersonOptions full people={people} value={form.userId} name={rows.find((token) => token.userId === form.userId)?.owner} />
 									</select>
@@ -264,7 +266,7 @@ export default function TokensPage() {
 							)}
 							<div className="field">
 								<label htmlFor="key-name">What is it for?</label>
-								<input id="key-name" required maxLength={120} placeholder="discord bot, production" value={form.name} onChange={(event) => set({ name: event.target.value })} />
+								<input id="key-name" data-autofocus={Boolean(form.userId && !form.id) || undefined} required maxLength={120} placeholder="discord bot, production" value={form.name} onChange={(event) => set({ name: event.target.value })} />
 							</div>
 							<Switch checked={form.capped} onChange={(capped) => set({ capped })} label="Limit how much it may spend" hint="Off: only the owner's balance limits it." />
 							{form.capped ? <AmountField label={form.id ? "Left to spend" : "Spending limit"} per={per} units={form.cap} onChange={(cap) => set({ cap })} presets={[1, 5, 10, 25]} hint={form.id ? "Sets what remains from now on. What it already spent is not affected." : undefined} /> : null}

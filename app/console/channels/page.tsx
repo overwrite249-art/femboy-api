@@ -243,13 +243,14 @@ export default function ChannelsPage() {
 						label="Channels, highest priority first"
 						rows={shown}
 						rowKey={(channel) => channel._id}
+						resting={(channel) => !isOn(channel)}
 						openLabel={(channel) => channel.name}
 						onOpen={(channel) => { setForm(toForm(channel)); setFormError("") }}
 						columns={[
 							{ key: "name", label: "Channel", render: (channel) => <><strong>{channel.name}</strong><span className="hint">{channel.type}</span></> },
 							{ key: "on", label: "On", render: (channel) => (
 								<div className="state-cell">
-									<Switch bare checked={isOn(channel)} disabled={busy} onChange={(on) => toggle(channel, on)} label={`${channel.name} is on`} />
+									<Switch bare checked={isOn(channel)} onChange={(on) => toggle(channel, on)} label={`${channel.name} is on`} />
 									{channel.autoDisabled ? <Pill tone="bad">switched off after {formatNumber(channel.failCount || 1)} fails</Pill> : null}
 								</div>
 							) },
@@ -258,9 +259,11 @@ export default function ChannelsPage() {
 								<span className="order-cell">
 									<span>{formatNumber(channel.priority)}<span className="hint">weight {channel.weight}</span></span>
 									{shown.length === all.length ? (
+										// Not `disabled` at the ends or while saving: that drops the focus,
+										// and a channel is often moved several places in a row.
 										<span className="order-buttons">
-											<button type="button" aria-label={`Move ${channel.name} up`} disabled={busy || all[0] === channel} onClick={() => move(channel, -1)}><ArrowUp size={14} /></button>
-											<button type="button" aria-label={`Move ${channel.name} down`} disabled={busy || all.at(-1) === channel} onClick={() => move(channel, 1)}><ArrowDown size={14} /></button>
+											<button type="button" aria-label={`Move ${channel.name} up`} aria-disabled={all[0] === channel || undefined} onClick={() => { if (all[0] !== channel) move(channel, -1) }}><ArrowUp size={14} /></button>
+											<button type="button" aria-label={`Move ${channel.name} down`} aria-disabled={all.at(-1) === channel || undefined} onClick={() => { if (all.at(-1) !== channel) move(channel, 1) }}><ArrowDown size={14} /></button>
 										</span>
 									) : null}
 								</span>
@@ -307,7 +310,7 @@ export default function ChannelsPage() {
 							<div className="form">
 								<div className="field">
 									<label htmlFor="ch-name">Name</label>
-									<input id="ch-name" value={form.name} required maxLength={120} placeholder="openai-primary" onChange={(event) => set({ name: event.target.value })} />
+									<input id="ch-name" data-autofocus={!form.id || undefined} value={form.name} required maxLength={120} placeholder="openai-primary" onChange={(event) => set({ name: event.target.value })} />
 								</div>
 								<div className="field">
 									<label htmlFor="ch-type">Provider</label>

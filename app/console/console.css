@@ -60,7 +60,20 @@
 /* ----------------------------------------------------------------- toolbar */
 
 .section { margin-bottom: 26px; }
+/* A heading and what it covers read as one line, or two where that is tight. */
+.section-name { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 12px; min-width: 0; }
+.section-name .section-note { margin-left: 0; }
+
+.pill-quiet { padding-left: 0; padding-right: 0; background: none; }
+
+/* A message can be a long way from the button it answers; this keeps it clear
+   of the bar at the top when the page moves to it. */
+.error-note,
+.panel { scroll-margin-top: 92px; }
+.dialog-body .error-note { scroll-margin-top: 20px; }
+.dialog-body .error-note > .callout { margin: 0; }
 .toolbar > .segmented { flex: none; }
+.toolbar:last-child { border-bottom: 0; }
 .toolbar .search-field { flex: 1 1 220px; }
 .filter-control { flex: 0 1 170px; width: 170px; }
 .toolbar-note { padding: 12px 20px; font-size: 14px; color: var(--orange); background: var(--orange-soft); }
@@ -70,7 +83,7 @@
 .segmented button.active { border-color: transparent; background: var(--accent-soft); box-shadow: none; }
 
 .month-step { display: flex; align-items: center; gap: 2px; }
-.month-step input { width: 168px !important; }
+.month-step select { width: 178px; }
 
 .bulk-bar {
 	position: sticky;
@@ -87,6 +100,7 @@
 	animation: slide-down 0.22s ease-out;
 }
 .bulk-bar strong { margin-right: 6px; }
+.bulk-bar { box-shadow: inset 0 1.5px 0 var(--sheen-note), 0 9px 14px -10px var(--drop-colour); }
 
 .link-button.small { display: block; font-size: 13px; font-weight: 700; }
 .link-button.mono { font-family: var(--font-gateway-mono), monospace; font-weight: 400; text-decoration: none; }
@@ -98,7 +112,7 @@
 
 /* ------------------------------------------------------------------- table */
 
-.data-wrap { position: relative; overflow-x: auto; }
+.data-wrap { position: relative; overflow-x: auto; container: rows / inline-size; }
 .data-wrap[aria-busy="true"] .data-table tbody { opacity: 0.55; transition: opacity 0.2s 0.15s; }
 .panel-body:has(> .data-wrap),
 .panel-body:has(> .audit-days),
@@ -114,7 +128,9 @@
 .order-cell .hint { white-space: nowrap; }
 .data-table tr.openable { cursor: pointer; }
 .data-table tr[data-selected] td { background: var(--accent-soft); }
-.data-table .pick { width: 48px; padding-right: 0; }
+.data-table .pick { width: 54px; padding: 0 0 0 7px; }
+/* The box is small, what you may hit is not. */
+.pick label { display: grid; place-items: center; width: 44px; height: 44px; }
 
 .row-open {
 	display: block;
@@ -145,9 +161,10 @@
 .site-toggle-track { background: color-mix(in srgb, var(--muted) 45%, transparent); }
 .site-toggle-track::after { transition: transform 0.24s cubic-bezier(0.3, 1.5, 0.5, 1); }
 .site-toggle:active .site-toggle-track::after { scale: 1.12 0.94; }
+.site-toggle-bare::after { content: ""; position: absolute; inset: -10px -6px; }
 
 .order-cell { display: inline-flex; align-items: center; gap: 8px; }
-.order-buttons { display: grid; gap: 2px; }
+.order-buttons { display: grid; gap: 4px; }
 .order-buttons button {
 	display: grid;
 	place-items: center;
@@ -159,8 +176,10 @@
 	background: var(--raised);
 	color: var(--text);
 }
-.order-buttons button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
-.order-buttons button:disabled { opacity: 0.3; }
+.order-buttons button { background-image: linear-gradient(var(--sheen-key), transparent 70%); box-shadow: inset 0 1px 0 var(--glint), 0.75px 1.5px 0 var(--key-side); }
+.order-buttons button:hover { background-color: var(--accent-soft); color: var(--accent); }
+.order-buttons button:active { transform: translate(0.75px, 1.5px); box-shadow: inset 0 1px 0 var(--glint); }
+.order-buttons button[aria-disabled="true"] { background: none; box-shadow: none; color: var(--muted); opacity: 0.4; cursor: default; transform: none; }
 
 .chips { display: inline-flex; flex-wrap: wrap; gap: 5px; }
 .chip { padding: 2px 8px; border-radius: 8px; background: var(--raised); font-size: 12.5px; white-space: nowrap; }
@@ -172,21 +191,51 @@
 .bar > span { width: 100%; transform-origin: 0 50%; transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.3, 1); }
 .bar[data-full] > span { background: var(--red); }
 
-/* On phones each row is a card: name on top, captioned values below. */
-@media (max-width: 760px) {
+/* Everything that is off, spent or gone lies lower than what works: a tray
+   under the row instead of the paper it is written on. */
+.data-table tr[data-resting] td {
+	background: linear-gradient(color-mix(in srgb, var(--text) 11%, transparent), transparent 5px), var(--sunk);
+	color: var(--muted);
+}
+.data-table tr[data-resting] .chip { background: color-mix(in srgb, var(--raised) 60%, var(--surface)); }
+.data-table tr[data-resting]:hover td { background: color-mix(in srgb, var(--accent-soft) 50%, var(--sunk)); }
+.data-table tr[data-resting][data-selected] td { background: var(--accent-soft); }
+
+/* The room a table has depends on the menu and the text size as much as on the
+   window, so it answers to its own width. First the words may wrap ... */
+@container rows (max-width: 1180px) {
+	.data-table th { padding: 11px 12px; }
+	.data-table td { padding: 12px; }
+	.data-table strong,
+	.data-table .num .hint { white-space: normal; }
+	.data-table strong { overflow-wrap: anywhere; }
+	.data-table td:first-child { min-width: 150px; }
+	.data-table .pick { padding-right: 0; }
+	.data-table .pick:first-child { min-width: 0; }
+	.data-table .num .hint { max-width: 118px; margin-left: auto; }
+	.data-table .order-cell .hint,
+	.data-table td > code { white-space: nowrap; }
+}
+
+/* ... then each row is a card: name on top, captioned values below. */
+@container rows (max-width: 860px) {
 	.data-table thead { display: none; }
 	.data-table,
 	.data-table tbody { display: block; min-width: 0; }
 	.data-table tr {
 		position: relative;
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+		grid-template-columns: repeat(auto-fill, minmax(min(136px, 100%), 1fr));
 		gap: 10px 16px;
 		padding: 16px 18px;
 		border-bottom: 2px dashed var(--stitch);
 	}
-	.data-table tr:last-child { border-bottom: 0; }
-	.data-table td { display: block; padding: 0; border: 0; text-align: left; background: none !important; min-width: 0; }
+	:root[data-stitching="off"] .data-table tr { border-bottom-style: solid; }
+	.data-table tr:last-child,
+	:root[data-stitching="off"] .data-table tr:last-child { border-bottom: 0; }
+	.data-table td,
+	.data-table td:first-child { display: block; padding: 0; border: 0; text-align: left; background: none !important; min-width: 0; }
+	.data-table tr[data-resting] { background: linear-gradient(color-mix(in srgb, var(--text) 11%, transparent), transparent 5px), var(--sunk); }
 	.data-table tr[data-selected] { background: var(--accent-soft); }
 	.data-table td[data-label]::before {
 		content: attr(data-label);
@@ -197,32 +246,37 @@
 		font-weight: 700;
 	}
 	.data-table td:not([data-label]):not(.pick) { grid-column: 1 / -1; }
-	.data-table .pick { position: absolute; right: 18px; top: 18px; width: auto; z-index: 1; }
+	.data-table .pick { position: absolute; right: 6px; top: 6px; width: auto; z-index: 1; }
 	.data-table .pick input { width: 22px; height: 22px; }
-	.data-table td:has(> .row-actions) { position: absolute; top: 12px; right: 14px; }
-	.data-table tr:has(.row-actions) td:first-child { padding-right: 96px; }
+	.data-table td:has(> .row-actions) { position: absolute; top: 10px; right: 12px; }
+	.data-table tr:has(.row-actions) td:first-child { padding-right: 100px; }
 	/* With a worded button and a result there is no room beside the name. */
 	.data-table td:has(> .row-actions > .btn) { position: static; }
 	.data-table tr:has(.row-actions > .btn) td:first-child { padding-right: 0; }
-	.data-table .row-actions:has(> .btn) { flex-wrap: wrap; justify-content: flex-start; }
-	/* A card has two fixed columns: long names wrap instead of being cut off. */
-	.data-table strong,
+	.data-table .row-actions:has(> .btn) { flex-wrap: wrap; justify-content: flex-start; gap: 8px; }
+	/* A card has fixed columns: long names wrap instead of being cut off. */
 	.data-table td .hint,
 	.data-table .hint.mono,
 	.data-table .num .hint,
-	.data-table td .link { white-space: normal; overflow-wrap: anywhere; }
-	.data-table code { overflow-wrap: anywhere; }
+	.data-table td .link { white-space: normal; overflow-wrap: anywhere; max-width: none; margin-left: 0; }
+	.data-table code,
+	.data-table td > code { white-space: normal; overflow-wrap: anywhere; }
 	.data-table .chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 	.data-table .person { padding-right: 34px; }
 	.data-table .person > span:last-child { min-width: 0; }
 	.budget > span { white-space: normal; }
 	.row-actions .icon-btn { border-color: var(--border); }
+}
+
+@media (max-width: 760px) {
 	.toolbar { padding: 14px 16px; }
 	.toolbar .search-field { flex-basis: 100%; }
 	.filter-control { flex: 1 1 130px; width: auto; min-width: 0; }
 	.bulk-bar { top: 64px; padding: 10px 16px; }
+	.bulk-bar strong { margin-right: auto; }
+	.bulk-bar .btn { order: 1; flex: 1 1 40%; }
 	.month-step { width: 100%; }
-	.month-step input { flex: 1; width: auto !important; }
+	.month-step select { flex: 1; width: auto; }
 }
 
 /* ------------------------------------------------------------------ sheets */
@@ -291,6 +345,8 @@
 	.dialog-actions { padding: 14px 18px calc(14px + env(safe-area-inset-bottom)); }
 	.sheet-facts,
 	.sheet-tabs { padding-left: 18px; padding-right: 18px; }
+	/* The switch keeps to the first line, the small print goes below. */
+	.sheet-facts:has(.site-toggle) .hint { order: 1; flex-basis: 100%; }
 }
 
 /* ----------------------------------------------------------------- amounts */
@@ -320,6 +376,10 @@
 .redeem > svg { align-self: center; color: var(--accent); }
 .redeem input { letter-spacing: 0.06em; }
 .inline-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; margin-top: 16px; padding-top: 18px; border-top: 2px dashed var(--stitch); }
+/* A long figure gets smaller letters before it is ever broken in two. */
+.card { container-type: inline-size; }
+.card > .card-value { font-size: clamp(19px, 17cqi, 34px); }
+:is(.panel, .feature, .page > .panel) + .privacy-note { margin-top: 26px; }
 .panel-body > .inline-form + .hint { display: block; margin-top: 12px; }
 
 @media (max-width: 760px) {
@@ -351,15 +411,15 @@
 
 .all-well { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 14px 18px; border-radius: 18px; background: var(--green-soft); color: var(--green); font-size: 14.5px; }
 
-.first-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 0; padding: 0; list-style: none; }
+.first-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; margin-top: 0; padding: 0; list-style: none; }
 .first-steps a { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border: 1.5px dashed var(--stitch); border-radius: 18px; background: var(--surface); font-weight: 750; }
 .first-steps a:hover { border-color: var(--accent); }
-.first-steps span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-family: var(--font-display); font-weight: 400; }
+.first-steps span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-family: var(--font-display); font-weight: 400; font-variant-numeric: lining-nums; }
 .first-steps li[data-done] a { color: var(--muted); }
 .first-steps li[data-done] span { background: var(--green-soft); color: var(--green); }
 
 .rank-list { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
-.rank-list > li > div:first-child { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; font-size: 14.5px; }
+.rank-list > li > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; font-size: 14.5px; }
 .rank-value { font-weight: 750; font-variant-numeric: tabular-nums; }
 .rank-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rank-list .hint { font-size: 13px; }
@@ -379,8 +439,9 @@
 .fail-list time { color: var(--muted); font-size: 13px; }
 
 .usage-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr); gap: 22px; }
-.cards-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.cards-with-cat { position: relative; margin-top: 44px; }
+.cards.cards-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* Head room for the cat, hops included: it must never sit on the words above. */
+.cards-with-cat { position: relative; margin-top: 66px; }
 :root[data-cats="off"] .cards-with-cat { margin-top: 0; }
 .cards-with-cat .cat-on-cards { translate: 24px 0; }
 .calc-result { margin-top: 20px; padding: 14px 18px; border-radius: 16px; background: var(--tint-3); font-size: 15px; }
@@ -390,7 +451,7 @@
 
 .audit-days section { padding: 18px 24px 8px; }
 .audit-days section + section { border-top: 2px dashed var(--stitch); }
-.audit-days h3 { font-family: var(--font-hand); font-size: 22px; font-weight: 600; color: var(--accent); letter-spacing: 0; }
+.audit-days h2 { font-family: var(--font-hand); font-size: 22px; font-weight: 600; color: var(--accent); letter-spacing: 0; }
 .audit-days ul { margin: 6px 0 0; padding: 0; list-style: none; }
 .audit-days summary { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 12px; padding: 8px 0; cursor: pointer; list-style: none; font-size: 15px; }
 .audit-days summary::-webkit-details-marker { display: none; }
@@ -403,10 +464,12 @@
 
 @media (max-width: 1060px) {
 	.usage-grid { grid-template-columns: minmax(0, 1fr); }
-	.first-steps,
-	.cards-three { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
+	.cards.cards-three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.cards-three > .card:first-child { grid-column: 1 / -1; }
+	.cards-with-cat .cat-on-cards { --cat-size: 52px; }
+	.cards-with-cat { margin-top: 58px; }
 	.audit-days section { padding: 16px 18px 8px; }
 	.audit-days .detail-list { margin-left: 0; }
 	.audit-days .detail-list > div { display: block; }
@@ -415,38 +478,135 @@
 
 /* --------------------------------------------------------------- day chart */
 
-.day-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin-bottom: 18px; }
-.day-chart-read { color: var(--muted); font-size: 14px; min-height: 1.6em; }
-.day-chart-read strong { color: var(--text); }
-.day-chart-plot { position: relative; height: 220px; padding-left: 52px; }
-.day-chart-grid { position: absolute; inset: 0 0 26px 0; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
-.day-chart-grid span { position: relative; height: 0; border-top: 1px solid var(--border); margin-left: 52px; }
-.day-chart-grid i { position: absolute; right: calc(100% + 10px); top: 0; translate: 0 -50%; font-style: normal; font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.day-chart-bars { position: relative; display: flex; height: 100%; }
-.day-chart-slot { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 26px; }
-.day-chart-slot > i { position: absolute; bottom: 0; font-style: normal; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.day-chart-slot::before { content: ""; position: absolute; inset: 0 1px 24px; border-radius: 8px; background: var(--accent-soft); opacity: 0; }
-.day-chart-slot[data-active]::before { opacity: 0.8; }
-.day-chart-bar {
-	position: relative;
-	width: min(24px, calc(100% - 3px));
-	height: 100%;
-	overflow: hidden;
-	border-radius: 0 0 1px 1px;
+/*
+ * Boxes on a shelf. .day-chart-stage is the camera: it shears the depth axis
+ * (matrix3d, third column) so that one pixel away from you is one pixel to the
+ * right and 0.7 up. There is no perspective, so the fronts are true to scale.
+ */
+.day-chart { --plot: 200px; --floor: 34px; }
+/* On the children, because a unit of the row cannot be used on the row itself. */
+.day-chart-bars > *,
+.day-chart-bars::after {
+	--depth: min(11px, calc(100cqi / var(--days) * 0.3));
+	--slot: calc((100cqi - var(--depth)) / var(--days));
 }
-/* The fill slides up inside a clipped column, so its rounded top keeps its
-   shape at any height; scaling the column would squash the corners. */
-.day-chart-bar::after {
+.day-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin-bottom: 18px; }
+.day-chart-read { color: var(--muted); font-size: 14px; line-height: 1.5; min-height: 1.5em; font-variant-numeric: tabular-nums; }
+.day-chart-read strong { color: var(--text); }
+.day-chart-plot { position: relative; height: calc(var(--plot) + var(--floor) + 30px); padding: 30px 6px 0 54px; border-radius: 14px; }
+.day-chart-plot:focus-visible { outline-offset: 6px; }
+.day-chart-grid { position: absolute; inset: 30px 0 var(--floor) 0; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+.day-chart-grid span { position: relative; height: 0; border-top: 1px solid var(--border); margin-left: 54px; }
+.day-chart-grid span:last-child { border-color: transparent; }
+.day-chart-grid i { position: absolute; right: calc(100% + 10px); top: 0; translate: 0 -50%; font-style: normal; font-size: 12.5px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.day-chart-bars { position: relative; height: 100%; container-type: inline-size; touch-action: pan-y; cursor: default; }
+.day-chart-stage {
+	position: absolute;
+	inset: 0 0 var(--floor);
+	transform-style: preserve-3d;
+	transform: matrix3d(1, 0, 0, 0, 0, 1, 0, 0, -1, 0.7, 1, 0, 0, 0, 0, 1);
+	pointer-events: none;
+}
+
+.day-chart-block {
+	--width: min(30px, calc(var(--slot) * 0.62));
+	--face: var(--accent);
+	position: absolute;
+	top: 0;
+	left: calc(var(--slot) * (var(--i) + 0.5) - var(--width) / 2);
+	width: var(--width);
+	height: 100%;
+	transform-style: preserve-3d;
+}
+.day-chart-block > b { position: absolute; display: block; transition: transform 0.42s cubic-bezier(0.2, 0.9, 0.3, 1); }
+.day-chart-front {
+	inset: 0;
+	background: linear-gradient(90deg, color-mix(in srgb, #fff 16%, var(--face)), var(--face) 55%);
+	transform: scaleY(var(--size));
+	transform-origin: 50% 100%;
+}
+/* Light comes from the upper left, so the top is lit and the right side is not. */
+.day-chart-side {
+	top: 0;
+	left: 100%;
+	width: var(--depth);
+	height: 100%;
+	background: color-mix(in srgb, #14082a 34%, var(--face));
+	transform: rotateY(90deg) scaleY(var(--size));
+	transform-origin: 0 100%;
+}
+.day-chart-top {
+	left: 0;
+	bottom: 100%;
+	width: 100%;
+	height: var(--depth);
+	background: color-mix(in srgb, #fff 46%, var(--face));
+	transform: translateY(calc((1 - var(--size)) * var(--plot))) rotateX(90deg);
+	transform-origin: 50% 100%;
+}
+.day-chart-block[data-zero] > b { visibility: hidden; }
+
+/* The shelf the blocks stand on: its top recedes with them, its lip faces you. */
+.day-chart-shelf {
+	position: absolute;
+	left: 0;
+	right: var(--depth);
+	bottom: 0;
+	height: var(--depth);
+	background: color-mix(in srgb, var(--raised) 45%, var(--border));
+	transform: rotateX(90deg);
+	transform-origin: 50% 100%;
+}
+.day-chart-bars::after {
 	content: "";
 	position: absolute;
-	inset: 0;
-	border-radius: 5px 5px 0 0;
-	background: var(--accent);
-	transform: translateY(calc((1 - var(--size)) * 100%));
-	transition: transform 0.45s cubic-bezier(0.2, 0.9, 0.3, 1);
+	left: 0;
+	right: var(--depth);
+	bottom: calc(var(--floor) - 6px);
+	height: 6px;
+	border-radius: 0 0 4px 4px;
+	background: linear-gradient(var(--glint), transparent 40%), color-mix(in srgb, var(--border) 74%, var(--text));
+	pointer-events: none;
 }
-.day-chart-bar[data-zero]::after { background: none; }
-.day-chart-plot:hover .day-chart-slot:not([data-active]) .day-chart-bar { opacity: 0.55; }
+
+.day-chart-days { position: absolute; inset: auto 0 0; display: flex; height: 20px; padding-right: var(--depth); pointer-events: none; }
+.day-chart-days i { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; font-style: normal; font-size: 12.5px; line-height: 20px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.day-chart-days i[data-active] { color: var(--text); font-weight: 800; }
+
+/* Picking a day turns the others down; the picked one keeps its colour. */
+.day-chart-plot[data-picking] .day-chart-block:not([data-active]) { --face: color-mix(in srgb, var(--accent) 38%, var(--surface)); }
+.day-chart-tag {
+	position: absolute;
+	left: calc(var(--slot) * (var(--i) + 0.5));
+	bottom: calc(var(--floor) + var(--size) * var(--plot) + var(--depth) * 0.7 + 5px);
+	translate: calc(var(--along) * -100%) 0;
+	padding: 1px 9px;
+	border-radius: 9px;
+	background: var(--text);
+	color: var(--surface);
+	font-size: 13px;
+	font-weight: 750;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	pointer-events: none;
+}
+
+/* The same chart lying flat, for devices that asked for less. */
+:root[data-lite="on"] .day-chart-bars > *,
+:root[data-lite="on"] .day-chart-bars::after { --depth: 0px; }
+:root[data-lite="on"] .day-chart-stage,
+:root[data-lite="on"] .day-chart-block { transform-style: flat; }
+:root[data-lite="on"] .day-chart-stage { transform: none; }
+:root[data-lite="on"] :is(.day-chart-side, .day-chart-top, .day-chart-shelf) { display: none; }
+
+@media (max-width: 760px) {
+	.day-chart { --plot: 176px; }
+	.day-chart-plot { padding-left: 46px; padding-right: 0; }
+	.day-chart-grid span { margin-left: 46px; }
+	.day-chart-grid i { right: calc(100% + 7px); font-size: 12px; }
+	/* Its own line, two if need be: the chart must not move when a day is picked. */
+	.day-chart-read { flex-basis: 100%; min-height: 3em; }
+}
 
 /* ------------------------------------------------------------------ states */
 
@@ -472,6 +632,8 @@
 
 .callout { align-items: center; }
 .callout-icon { flex: none; }
+.callout .link-button { color: inherit; }
+.error-note .link-button { margin-left: 6px; }
 .callout-info { background: var(--tint-2); color: var(--text); }
 .callout-close { width: 32px; min-height: 32px; flex: 0 0 32px; margin-left: auto; padding: 6px; color: inherit; }
 
@@ -483,14 +645,12 @@
 	.page > :nth-child(3) { animation-delay: 0.08s; }
 	.page > :nth-child(n + 4) { animation-delay: 0.12s; }
 	.data-table tbody tr { animation: row-in 0.3s ease-out backwards; animation-delay: calc(var(--row, 0) * 18ms); }
-	.day-chart-bar::after { animation: grow-up 0.6s cubic-bezier(0.2, 0.9, 0.3, 1) backwards; }
 	.sheet[open] { animation: sheet-in 0.3s cubic-bezier(0.2, 0.85, 0.3, 1); }
 	.mobile-navigation[open] { animation: drawer-in 0.26s cubic-bezier(0.2, 0.85, 0.3, 1); }
 }
 
 @keyframes rise-in { from { opacity: 0; transform: translateY(12px); } }
 @keyframes row-in { from { opacity: 0; } }
-@keyframes grow-up { from { transform: translateY(100%); } }
 @keyframes shimmer { to { transform: translateX(100%); } }
 @keyframes slide-up { from { opacity: 0; transform: translateY(16px); } }
 @keyframes slide-down { from { opacity: 0; transform: translateY(-8px); } }
@@ -554,4 +714,63 @@
 @media (max-width: 900px) {
 	.system-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.system-facts > div:nth-child(odd) { padding-left: 0; border-left: 0; }
+}
+
+/* ----------------------------------------------------------------- the page */
+
+/* What is behind a dialog stays where it was. Only where a scrollbar takes no
+   room: hiding one that does would move the whole page sideways. */
+@media (pointer: coarse) {
+	:root:has(dialog:modal) { overflow: hidden; }
+}
+
+/* On a phone a panel's note goes under its title instead of being pushed to
+   the far edge of a second line. */
+@media (max-width: 520px) {
+	.segmented button { padding-left: 11px; padding-right: 11px; }
+	.form-foot .btn { flex: 1 1 auto; white-space: nowrap; }
+	.panel-head { row-gap: 2px; }
+	.panel-note { flex-basis: 100%; margin-left: 0; }
+	.section-head { flex-wrap: nowrap; }
+	.section-head > .btn { flex-shrink: 0; }
+}
+
+/* ------------------------------------------------------------------- fingers */
+
+/* By how it is touched, not by how wide it is: tablets have fingers too. */
+@media (pointer: coarse) {
+	.btn,
+	.icon-btn,
+	.nav-item,
+	.pref-choice { transition: transform 0.14s; }
+
+	.sidebar .nav-item,
+	.mobile-sidebar .nav-item,
+	.segmented button,
+	.console-footer a,
+	.code-tabs button { min-height: 44px; }
+
+	.row-actions .icon-btn { width: 44px; min-height: 44px; flex-basis: 44px; }
+	.pref-choice,
+	.amount-presets .pref-choice { min-height: 42px; }
+	.amount-mode { min-height: 40px; }
+	.amount input { padding-right: 104px !important; }
+	.callout-close,
+	.chat-note .icon-btn { width: 40px; min-height: 40px; flex-basis: 40px; }
+
+	.order-cell { gap: 10px; }
+	.order-buttons { grid-auto-flow: column; gap: 8px; }
+	.order-buttons button { width: 42px; height: 40px; border-radius: 12px; }
+
+	.site-toggle { min-height: 44px; }
+	.site-toggle-bare { min-height: 24px; }
+	.disclosure summary,
+	.provider-more > summary,
+	.audit-days summary { min-height: 44px; align-content: center; }
+	.data-table .row-open { min-height: 40px; }
+	.rank-label .link,
+	.rank-label .link-button,
+	.data-table td > .link,
+	.data-table .link-button { display: flex; width: fit-content; align-items: center; min-height: 40px; }
+	.bulk-bar .link-button { min-height: 44px; padding: 0 10px; }
 }

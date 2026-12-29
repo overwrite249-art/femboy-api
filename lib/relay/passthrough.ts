@@ -40,7 +40,7 @@ import { asRecord, asString, safeJsonParse } from "../util/json.ts"
 import { readLimitedBytes } from "../util/json.ts"
 export { readLimitedBytes } from "../util/json.ts"
 import { nowMs } from "../util/time.ts"
-import { dialectFor, providerAuthHeaders, upstreamUrlFor } from "../transform/index.ts"
+import { createSseParser, dialectFor, parseSseData, providerAuthHeaders, upstreamUrlFor } from "../transform/index.ts"
 import type { Endpoint } from "../transform/index.ts"
 import { redactProviderValue, sanitizeProviderError } from "../http/redact.ts"
 import { assertServiceOpen } from "../site/settings.ts"
@@ -135,6 +135,28 @@ function renameModel(bytes: Uint8Array, contentType: string, model: string): Uin
 		return Buffer.concat([source.subarray(0, start + 4), Buffer.from(model), source.subarray(end)])
 	}
 	return bytes
+}
+
+/**
+ * Reads the token counts out of an event stream that is passed on untouched.
+ * Streamed image edits and transcriptions name them in their last event; an
+ * edit's output tokens are nearly all of its price.
+ */
+function streamedUsageReader(found: (usage: unknown) => void): (chunk?: Uint8Array) => void {
+	const decoder = new TextDecoder()
+	let parser: ReturnType<typeof createSseParser> | null = createSseParser({ maxLineBytes: config.maxUpstreamResponseBytes })
+	return (chunk) => {
+		if (!parser) return
+		try {
+			const events = chunk ? parser.push(decoder.decode(chunk, { stream: true })) : parser.flush()
+			for (const event of events) {
+				if (event.data.includes('"usage"')) found(asRecord(parseSseData(event.data)).usage)
+			}
+		} catch {
+			// The client still gets its stream; the estimate stands.
+			parser = null
+		}
+	}
 }
 
 function speaksOpenai(channel: { type: string }): boolean {
@@ -287,6 +309,10 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 
 		// A JSON reply may carry real usage; audio bytes never will.
 		let usage = { ...EMPTY_USAGE, promptTokens: Math.min(inputEstimate, 8192) }
+		const report = (raw: unknown): void => {
+			const reported = normalizeUsage(raw, semantic)
+			if (reported.promptTokens > 0 || reported.completionTokens > 0) usage = reported
+		}
 
 		let settled = false
 		const settle = async (status: "success" | "aborted"): Promise<void> => {
@@ -326,6 +352,7 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 			// Speech is played as it is produced, so it is handed on as it
 			// arrives. The slot and the reservation are held until it ends.
 			const reader = response.body.getReader()
+			const meter = contentType.includes("event-stream") ? streamedUsageReader(report) : null
 			// Hanging up also ends the read that is waiting, so pull() still wakes
 			// once more. The request is settled by then and the stream is gone.
 			let hungUp = false
@@ -333,6 +360,7 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 				async pull(controller) {
 					try {
 						const { done, value } = await reader.read()
+						meter?.(value)
 						if (!done) {
 							controller.enqueue(value)
 							return
@@ -361,8 +389,7 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 			try {
 				const parsed = redactProviderValue(asRecord(safeJsonParse(payload, { maxBytes: config.maxUpstreamResponseBytes })), secret)
 				payload = JSON.stringify(parsed)
-				const reported = normalizeUsage(parsed.usage, semantic)
-				if (reported.promptTokens > 0 || reported.completionTokens > 0) usage = reported
+				report(parsed.usage)
 			} catch {
 				// Do not forward a malformed "JSON" body verbatim with a key echo.
 				payload = JSON.stringify({ error: "upstream returned invalid JSON" })

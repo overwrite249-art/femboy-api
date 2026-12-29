@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { ball, blend, limb, sculpt, tube } from "../../app/depth/clay.ts"
+import { ball, blend, block, limb, sculpt, tube } from "../../app/depth/clay.ts"
 import type { ClayMesh } from "../../app/depth/clay.ts"
 import { Spring, castOnto, multiply, place, windowProjection } from "../../app/depth/math.ts"
 import type { Mat4 } from "../../app/depth/math.ts"
@@ -83,4 +83,13 @@ test("modelled clay is closed, faces outward and stays on its surface", () => {
 test("tubes face outward too", () => {
 	const mesh = tube([[0, 0, 0], [0.1, 0.2, 0], [0.3, 0.3, 0.05], [0.5, 0.3, 0.1]], () => 0.05, 12)
 	assert.equal(facesOutward(mesh), 0)
+})
+
+test("a block measures the true distance to its faces and rounds its corners", () => {
+	const box = block(0.1, 0, 0, 0.3, 0.2, 0.1, 0.05)
+	assert.ok(Math.abs(box(0.4, 0, 0)) < 1e-9 && Math.abs(box(0.1, 0.2, 0)) < 1e-9 && Math.abs(box(0.1, 0, -0.1)) < 1e-9)
+	assert.ok(Math.abs(box(0.9, 0, 0) - 0.5) < 1e-9)
+	// The sharp corner is outside: it has been rounded off.
+	assert.ok(box(0.4, 0.2, 0.1) > 0.03 && box(0.1, 0, 0) < -0.09)
+	assert.ok(facesOutward(sculpt(box, [-0.3, -0.3, -0.2], [0.5, 0.3, 0.2], 0.03)) < 0.01)
 })

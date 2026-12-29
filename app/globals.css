@@ -1442,7 +1442,7 @@ input[type="range"] {
 	margin-bottom: 32px;
 	scroll-margin-top: 96px;
 }
-.docs-section h2 {
+.docs-section > h2 {
 	margin-bottom: 12px;
 	font-size: 22px;
 }
@@ -2626,6 +2626,9 @@ input[type="range"] {
    laid over the picture, which stays in the layout and only fades out. */
 .soft-canvas {
 	position: absolute;
+	/* Sized by the engine when there is something to show; see .cat-canvas. */
+	width: 0;
+	height: 0;
 	pointer-events: none;
 }
 

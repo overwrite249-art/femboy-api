@@ -98,6 +98,13 @@ spent. A reset control restores the rail. It runs in the browser only: it sends
 no requests and holds no credentials. Transitions and animations are switched
 off under `prefers-reduced-motion` by the global rule in `app/globals.css`.
 
+## The four steps
+
+Each card has a tray cut into it with one object standing in the opening: a key
+for scope, a piggy bank for reserve, a signpost for route, a receipt for settle.
+The card the request is on gets the same red ring as the elected channel.
+Without 3D the tray holds the flat icon and the card says the same thing.
+
 ## Implementation boundaries
 
 - Presentation only: landing markup and styles, the console theme layer, the

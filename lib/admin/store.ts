@@ -28,6 +28,7 @@ import {
 	getDb,
 	COLLECTIONS,
 } from "../db/index.ts"
+import type { Database } from "../db/driver.ts"
 import type {
 	ChannelDoc,
 	ChannelKeyDoc,
@@ -526,7 +527,7 @@ export async function listTokens(
 	const { limit, skip } = page(options)
 	const rows = await (
 		await tokens()
-	).find(await tokenFilter(userId, options), { sort: { createdAt: -1 }, limit, skip })
+	).find(await tokenFilter(userId, options), { sort: { createdAt: -1, _id: 1 }, limit, skip })
 	return rows.map(tokenView)
 }
 
@@ -554,6 +555,8 @@ export async function getToken(id: string): Promise<TokenDoc> {
  */
 export async function createToken(
 	input: Record<string, unknown>,
+	/** Refuses by throwing, in the same transaction as the insert. */
+	allow?: (db: Database) => Promise<void>,
 ): Promise<{ token: TokenView; key: string }> {
 	const userId = requireText(input.userId, "userId")
 	await getUser(userId)
@@ -591,7 +594,12 @@ export async function createToken(
 		createdAt: now,
 		updatedAt: now,
 	}
-	await (await tokens()).insertOne(doc)
+	if (allow) {
+		await (await getDb()).transaction(async (db) => {
+			await allow(db)
+			await db.collection<TokenDoc>(COLLECTIONS.tokens).insertOne(doc)
+		})
+	} else await (await tokens()).insertOne(doc)
 	return { token: tokenView(doc), key: generated.key }
 }
 
@@ -650,10 +658,12 @@ export async function rotateToken(
 ): Promise<{ token: TokenView; key: string }> {
 	const token = await getToken(id)
 	const generated = await generateApiKey()
-	await (
+	const { matchedCount } = await (
 		await tokens()
 	).updateOne(
-		{ _id: id },
+		// Only the key that was read. Of two people replacing it at the same
+		// moment, one used to be shown a key that had already stopped working.
+		{ _id: id, keyDigest: token.keyDigest },
 		{
 			$set: {
 				keyPrefix: generated.prefix,
@@ -663,6 +673,7 @@ export async function rotateToken(
 			},
 		},
 	)
+	if (!matchedCount) throw invalidRequest("this key was just replaced or deleted by someone else; reload and try again")
 	await invalidateTokenCache(token.keyPrefix)
 	await invalidateTokenCache(generated.prefix)
 	return { token: tokenView(await getToken(id)), key: generated.key }
@@ -691,7 +702,7 @@ export async function listChannels(
 	const { limit, skip } = page(options)
 	const rows = await (
 		await channels()
-	).find({}, { sort: { priority: -1 }, limit, skip })
+	).find({}, { sort: { priority: -1, _id: 1 }, limit, skip })
 	const keyCollection = await channelKeys()
 	const views: ChannelView[] = []
 	for (const channel of rows) {

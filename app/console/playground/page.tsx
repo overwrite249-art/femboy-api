@@ -135,15 +135,15 @@ export default function PlaygroundPage() {
 					<div className="play-setup">
 						<div className="field">
 							<label htmlFor="play-key"><KeyRound size={14} /> Gateway key</label>
-							<input id="play-key" type="password" autoComplete="off" spellCheck={false} value={key} maxLength={512} placeholder="sk-…" onChange={(event) => setKey(event.target.value)} />
+							<input id="play-key" type="password" autoComplete="off" spellCheck={false} value={key} maxLength={512} placeholder="sk-…" onChange={(event) => { setKey(event.target.value); setError("") }} />
 							<span className="hint">Kept on this page only and gone when you leave.</span>
 						</div>
 						<div className="field">
 							<label htmlFor="play-model">Model</label>
-							<input id="play-model" list="play-models" value={model} maxLength={200} placeholder={account.data?.models[0] ?? "gpt-5-mini"} onChange={(event) => setModel(event.target.value)} />
+							<input id="play-model" list="play-models" value={model} maxLength={200} placeholder={account.data?.models[0] ?? "gpt-5-mini"} onChange={(event) => { setModel(event.target.value); setError("") }} />
 							<datalist id="play-models">{(account.data?.models ?? []).map((name) => <option key={name} value={name} />)}</datalist>
 							{account.data?.models.length ? (
-								<div className="amount-presets">{account.data.models.slice(0, 6).map((name) => <button key={name} type="button" className="pref-choice mono" aria-pressed={model === name} onClick={() => setModel(name)}>{name}</button>)}</div>
+								<div className="amount-presets">{account.data.models.slice(0, 6).map((name) => <button key={name} type="button" className="pref-choice mono" aria-pressed={model === name} onClick={() => { setModel(name); setError("") }}>{name}</button>)}</div>
 							) : null}
 						</div>
 						<details className="disclosure">

@@ -13,7 +13,7 @@ import { config, isProduction, ConfigurationError } from "../config/env.ts"
 import { MemoryRedis } from "./memory.ts"
 import { SCRIPTS, type ScriptName } from "./lua.ts"
 import { randomHex } from "../util/crypto.ts"
-import { MongoCoordinator } from "./mongo.ts"
+import { InvalidCommandError, MongoCoordinator } from "./mongo.ts"
 
 export type RedisKind = "upstash" | "mongo" | "memory"
 
@@ -62,7 +62,7 @@ class UpstashRedis implements RedisLike {
 		if (payload && typeof payload === "object" && "error" in payload && payload.error) {
 			throw new Error(String(payload.error))
 		}
-		return payload?.result ?? null
+		return replyFor(args, payload?.result ?? null)
 	}
 
 	async pipeline(commands: Array<Array<string | number>>): Promise<unknown[]> {
@@ -71,11 +71,19 @@ class UpstashRedis implements RedisLike {
 			result?: unknown
 			error?: string
 		}>
-		return payload.map((entry) => {
+		return payload.map((entry, index) => {
 			if (entry.error) throw new Error(entry.error)
-			return entry.result ?? null
+			return replyFor(commands[index], entry.result ?? null)
 		})
 	}
+}
+
+/** Redis lists a hash as field, value, field, value; the other drivers return an object. */
+function replyFor(args: Array<string | number>, result: unknown): unknown {
+	if (String(args[0]).toUpperCase() !== "HGETALL" || !Array.isArray(result)) return result
+	const out: Record<string, unknown> = {}
+	for (let i = 0; i + 1 < result.length; i += 2) out[String(result[i])] = result[i + 1]
+	return out
 }
 
 let instance: RedisLike | null = null
@@ -130,6 +138,15 @@ function markHealthy(): void {
 	lastError = ""
 }
 
+/**
+ * A command refused for its arguments says nothing about the store. One caller
+ * with a model name longer than a key may be used to count as an outage, and
+ * every other request was turned away for the next five seconds.
+ */
+function noteFailure(error: unknown): void {
+	if (!(error instanceof InvalidCommandError)) markDegraded(error)
+}
+
 /** Executes a command, converting transport faults into a degraded signal. */
 export async function redisCommand(args: Array<string | number>): Promise<unknown> {
 	try {
@@ -137,7 +154,7 @@ export async function redisCommand(args: Array<string | number>): Promise<unknow
 		markHealthy()
 		return result
 	} catch (error) {
-		markDegraded(error)
+		noteFailure(error)
 		throw error
 	}
 }
@@ -148,7 +165,7 @@ export async function redisPipeline(commands: Array<Array<string | number>>): Pr
 		markHealthy()
 		return result
 	} catch (error) {
-		markDegraded(error)
+		noteFailure(error)
 		throw error
 	}
 }
@@ -161,8 +178,10 @@ export async function redisGet(key: string): Promise<string | null> {
 	return typeof value === "string" ? value : JSON.stringify(value)
 }
 
+/** A lifetime of zero, as in PRICING_CACHE_TTL_SEC=0, means "do not keep it", never "keep it forever". */
 export async function redisSet(key: string, value: string, ttlSec?: number): Promise<void> {
-	if (ttlSec && ttlSec > 0) await redisCommand(["SET", key, value, "EX", Math.ceil(ttlSec)])
+	if (ttlSec !== undefined && ttlSec <= 0) return
+	if (ttlSec) await redisCommand(["SET", key, value, "EX", Math.ceil(ttlSec)])
 	else await redisCommand(["SET", key, value])
 }
 
@@ -235,7 +254,7 @@ export async function runScript(
 			markHealthy()
 			return result
 		} catch (error) {
-			markDegraded(error)
+			noteFailure(error)
 			throw error
 		}
 	}

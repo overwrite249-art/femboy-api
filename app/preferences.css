@@ -42,7 +42,12 @@
 :root[data-theme="dark"][data-accent="plum"] { --accent: #f19ad6; --accent-hover: #f6b5e2; --accent-soft: #46243f; --banner: #532a4b; --nav-active: #4a2644; --banner-rail: #f19ad6; --banner-primary: #f19ad6; }
 :root[data-theme="dark"][data-accent="mono"] { --accent: #e4e1f0; --accent-hover: #ffffff; --accent-soft: #34304b; --banner: #34304b; --nav-active: #3a3653; --banner-rail: #e4e1f0; --banner-primary: #e4e1f0; }
 
+/* What follows from the accent: the side of its keys, the oval behind the desk.
+   Without these every accent kept berry's in the dark. */
+:root[data-theme="dark"][data-accent]:not([data-accent="berry"]) { --accent-shadow: color-mix(in srgb, var(--accent) 58%, #1a0a2a); --banner-primary-shadow: var(--accent-shadow); --banner-oval: color-mix(in srgb, var(--accent) 16%, var(--banner)); --art-backdrop: var(--nav-active); --code-tab: var(--accent); }
+
 @media (prefers-color-scheme: dark) {
+	:root[data-theme="system"][data-accent]:not([data-accent="berry"]) { --accent-shadow: color-mix(in srgb, var(--accent) 58%, #1a0a2a); --banner-primary-shadow: var(--accent-shadow); --banner-oval: color-mix(in srgb, var(--accent) 16%, var(--banner)); --art-backdrop: var(--nav-active); --code-tab: var(--accent); }
 	:root[data-theme="system"][data-accent="lavender"] { --accent: #b9a3ff; --accent-hover: #cbb9ff; --accent-soft: #352c5e; --banner: #3b3270; --nav-active: #3d3470; --banner-rail: #b9a3ff; --banner-primary: #b9a3ff; }
 	:root[data-theme="system"][data-accent="mint"] { --accent: #7fe0b8; --accent-hover: #9debcb; --accent-soft: #1f3b33; --banner: #234a3e; --nav-active: #24443b; --banner-rail: #7fe0b8; --banner-primary: #7fe0b8; }
 	:root[data-theme="system"][data-accent="peach"] { --accent: #ffad7d; --accent-hover: #ffc29e; --accent-soft: #46302a; --banner: #55362c; --nav-active: #4b3229; --banner-rail: #ffad7d; --banner-primary: #ffad7d; }
@@ -69,6 +74,7 @@
 :root[data-density="compact"] .card { padding: 14px 16px; }
 :root[data-density="compact"] .section { margin-top: 20px; }
 :root[data-density="compact"] .btn { min-height: 34px; padding-top: 6px; padding-bottom: 6px; }
+@media (pointer: coarse) { :root[data-density="compact"] .btn { min-height: 40px; } }
 :root[data-density="compact"] .nav-item { min-height: 36px; }
 :root[data-density="compact"] .welcome { padding-top: 40px; margin-bottom: 22px; }
 :root[data-density="compact"] input:not([type="checkbox"]):not([type="range"]),
@@ -78,13 +84,16 @@
 
 :root[data-corners="soft"] :is(.panel, .card, .welcome, .dialog, .auth-card, .callout, .quick-action, .feature, .job-card, .code-window, .endpoint-box) { border-radius: 14px; }
 :root[data-corners="soft"] :is(.btn, .icon-btn, .pill, .theme-picker, .segmented, .search-field, input, select, textarea) { border-radius: 10px; }
+:root[data-corners="soft"] :is(.attention li > *, .all-well, .first-steps a, .nav-item, .command-trigger, .day-chart-tag, .balance-now) { border-radius: 10px; }
+:root[data-corners="square"] :is(.attention li > *, .all-well, .first-steps a, .command-trigger, .day-chart-tag, .balance-now, .order-buttons button, .chip) { border-radius: 3px; }
 :root[data-corners="square"] :is(.panel, .card, .welcome, .dialog, .auth-card, .callout, .quick-action, .feature, .job-card, .code-window, .endpoint-box) { border-radius: 4px; }
 :root[data-corners="square"] :is(.btn, .icon-btn, .pill, .theme-picker, .segmented, .search-field, input, select, textarea, .nav-item, .theme-picker button, .segmented button) { border-radius: 3px; }
 
 /* ---------------------------------------------------------------- stitching */
 
 :root[data-stitching="off"] :is(.card, .auth-card, .sidebar, .topbar)::after { border-color: transparent !important; }
-:root[data-stitching="off"] :is(.panel-head, .toolbar, .pagination, .dialog-head, .dialog-actions, .form-foot) { border-style: solid !important; }
+:root[data-stitching="off"] :is(.panel-head, .toolbar, .dialog-head) { border-bottom-style: solid !important; }
+:root[data-stitching="off"] :is(.pagination, .dialog-actions, .form-foot) { border-top-style: solid !important; }
 
 /* ------------------------------------------------------------------- motion */
 
@@ -207,7 +216,7 @@
 }
 
 .provider-row[data-enabled="false"] {
-	opacity: 0.78;
+	background: var(--soft);
 }
 
 .provider-row .oauth-mark {

@@ -8,6 +8,8 @@
  */
 
 import { config } from "../config/env.ts"
+import { COLLECTIONS } from "../db/index.ts"
+import type { TokenDoc, UserDoc } from "../db/types.ts"
 import { ErrorCode, GatewayError, forbidden, invalidRequest, notFound } from "../http/errors.ts"
 import { enforceAttemptLimit } from "../ratelimit/index.ts"
 import { getSiteSettings } from "../site/settings.ts"
@@ -15,7 +17,6 @@ import { listUsage, servedModels, usageSummary } from "./catalog.ts"
 import type { AdminContext } from "./guard.ts"
 import { verifyPassword } from "./password.ts"
 import {
-	countTokens,
 	createToken,
 	deleteToken,
 	getToken,
@@ -88,9 +89,6 @@ export async function createOwnKey(context: AdminContext, body: Record<string, u
 	if (!(await mayCreateKeys(context.role))) {
 		throw forbidden("creating your own keys is switched off here; ask an administrator for one")
 	}
-	if ((await countTokens(context.userId)) >= MAX_OWN_KEYS) {
-		throw invalidRequest(`you can have at most ${MAX_OWN_KEYS} keys; delete one you no longer use`)
-	}
 	const capped = body.quota !== undefined && body.quota !== null && body.quota !== ""
 	// An allowlist, not the request body: groups and limits stay the operator's.
 	return await createToken({
@@ -101,6 +99,14 @@ export async function createOwnKey(context: AdminContext, body: Record<string, u
 		expiresAt: body.expiresAt,
 		allowedModels: body.allowedModels,
 		allowedIps: body.allowedIps,
+	}, async (db) => {
+		// Writing the account first makes two of these transactions conflict, so
+		// the second one counts the first one's key. Counting beforehand let
+		// requests sent together all pass.
+		await db.collection<UserDoc>(COLLECTIONS.users).updateOne({ _id: context.userId }, { $set: { updatedAt: new Date() } })
+		if ((await db.collection<TokenDoc>(COLLECTIONS.tokens).countDocuments({ userId: context.userId })) >= MAX_OWN_KEYS) {
+			throw invalidRequest(`you can have at most ${MAX_OWN_KEYS} keys; delete one you no longer use`)
+		}
 	})
 }
 

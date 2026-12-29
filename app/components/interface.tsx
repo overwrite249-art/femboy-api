@@ -10,7 +10,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react"
-import type { MouseEvent, ReactNode } from "react"
+import type { FocusEvent, MouseEvent, ReactNode } from "react"
 import { createPortal } from "react-dom"
 import {
 	Check,
@@ -340,6 +340,10 @@ function isOutside(event: MouseEvent<HTMLDialogElement>): boolean {
 	return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom
 }
 
+type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+const isField = (node: EventTarget): node is Field =>
+	node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement
+
 export function Dialog({
 	open,
 	title,
@@ -357,20 +361,46 @@ export function Dialog({
 	const pressedOutside = useRef(false)
 	const opener = useRef<Element | null>(null)
 	const titleId = useId()
+	const confirm = useConfirm()
+	/** Form fields that had the focus, with what was in them before. */
+	const touched = useRef(new Map<Field, string>())
+	/**
+	 * Escape and a click beside the dialog are easy to do by accident. When a
+	 * form in it has something typed that was not sent, they ask first; the
+	 * close and cancel buttons mean what they say.
+	 */
+	async function dismiss() {
+		const typed = [...touched.current].some(([field, was]) => field.isConnected && field.value !== "" && field.value !== was)
+		const refused = ref.current?.querySelector("form .callout-bad")
+		if ((typed || refused) && !(await confirm({ title: "Discard what you typed?", description: "It has not been saved.", action: "Discard", danger: true }))) return
+		onClose()
+	}
 	useEffect(() => {
 		const dialog = ref.current
 		if (!dialog) return
 		if (open && !dialog.open) {
 			opener.current = document.activeElement
+			touched.current.clear()
 			dialog.showModal()
 			// autoFocus runs before the dialog is shown, when nothing in it can
-			// take focus yet, so the field is named here instead.
-			dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus()
+			// take focus yet, so the field is named here instead. Without one the
+			// browser picks the close button; the title is the better place to
+			// start reading. A phone would put its keyboard over the form.
+			const first = dialog.querySelector<HTMLElement>("[data-autofocus]")
+			const covered = first !== null && isField(first) && window.matchMedia("(pointer: coarse)").matches
+			;(first && !covered ? first : dialog.querySelector<HTMLElement>(".dialog-head h2"))?.focus()
 			trackDialog(dialog, true)
 		}
 		if (!open && dialog.open) {
 			dialog.close()
 			trackDialog(dialog, false)
+			// When a question about this dialog closes with it, the browser tries
+			// to give the focus back while the page is still out of reach.
+			const back = opener.current
+			requestAnimationFrame(() => {
+				const now = document.activeElement
+				if ((now === document.body || now?.closest("dialog:not([open])")) && back instanceof HTMLElement) back.focus()
+			})
 		}
 	}, [open])
 	useEffect(() => {
@@ -389,8 +419,24 @@ export function Dialog({
 			className={"dialog " + className}
 			aria-labelledby={titleId}
 			onCancel={(event) => {
+				if (event.target !== event.currentTarget) return
 				event.preventDefault()
+				void dismiss()
+			}}
+			// Chrome closes a dialog by itself on the second Escape in a row,
+			// whatever the first one was answered with. Follow it, or the dialog
+			// would count as open and never open again.
+			onClose={(event) => {
+				if (event.target !== event.currentTarget || !open || !ref.current || ref.current.open) return
+				trackDialog(ref.current, false)
 				onClose()
+			}}
+			onFocus={(event: FocusEvent<HTMLDialogElement>) => {
+				const field = event.target
+				if (isField(field) && field.form && !touched.current.has(field)) touched.current.set(field, field.value)
+			}}
+			onSubmit={() => {
+				for (const field of touched.current.keys()) touched.current.set(field, field.value)
 			}}
 			// Selecting text and letting go past the edge ends in a click on the
 			// dialog too. It only counts as "outside" if it also began there.
@@ -398,11 +444,11 @@ export function Dialog({
 				pressedOutside.current = isOutside(event)
 			}}
 			onClick={(event) => {
-				if (pressedOutside.current && isOutside(event)) onClose()
+				if (pressedOutside.current && isOutside(event)) void dismiss()
 			}}
 		>
 			<div className="dialog-head">
-				<h2 id={titleId}>{title}</h2>
+				<h2 id={titleId} tabIndex={-1}>{title}</h2>
 				<button
 					type="button"
 					className="icon-btn"

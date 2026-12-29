@@ -4,6 +4,8 @@ The console is available at `/console`. It uses a cookie session; gateway API ke
 
 Amounts are shown in dollars. Hover one to see the exact quota units, or press the `dollars` button inside an amount field to type units instead.
 
+The side menu starts folded to icons on screens of 1,000 pixels or less, until you choose otherwise. On a phone it is a drawer.
+
 ## Workspace
 
 - **Overview** starts with what needs you: channels that switched themselves off, accounts with a key but no balance, keys about to expire, a failure spike, maintenance mode, unsettled holds. Below that are this month's totals, a daily chart, the most expensive models and people, and the latest failures. The System panel at the bottom shows how far away the database is, when the scheduler last ran and which version is live.
@@ -31,6 +33,7 @@ Amounts are shown in dollars. Hover one to see the exact quota units, or press t
 - You cannot change your own role, turn yourself off or delete yourself, and the last active root account cannot be demoted, turned off or deleted.
 - Admins manage ordinary users only. Root is needed for admin and root accounts.
 - A key ID that is not yours answers exactly like one that does not exist.
+- Escape, or a click beside a form with something typed in it, asks before throwing it away. The close and cancel buttons do not ask.
 
 ## Light effects
 
@@ -38,4 +41,4 @@ Amounts are shown in dollars. Hover one to see the exact quota units, or press t
 
 ## Keyboard
 
-`Ctrl+K` or `Cmd+K` opens search: pages, people, keys, channels and a few actions. Arrows move, Enter opens, Escape closes. In the playground, Enter sends and Shift+Enter starts a new line.
+`Ctrl+K` or `Cmd+K` opens search: pages, people, keys, channels and a few actions. Arrows move, Enter opens, Escape closes. In the daily chart, the left and right arrows pick a day. In the playground, Enter sends and Shift+Enter starts a new line.

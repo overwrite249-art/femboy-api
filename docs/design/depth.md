@@ -31,7 +31,7 @@ gives the same objects standing still, drawn once.
 | `app/depth/clay.ts` | Models smooth solids as distance functions and meshes them. The cats and round parts are made of this. |
 | `app/depth/shaders.ts` | Two materials (cushion and clay), knitting, faces and coats, one soft shadow. |
 | `app/depth/stage.ts` | One WebGL context for the whole page. Each picture is an ordinary canvas in the page flow; it is drawn only while it is on screen and something in it moves. |
-| `app/depth/hero.ts`, `rack.ts`, `closing.ts` | The three landing scenes. |
+| `app/depth/hero.ts`, `rack.ts`, `steps.ts`, `closing.ts` | The four landing scenes. |
 | `app/depth/soft.ts`, `pet.ts` | Any illustration, and any small cat. |
 | `app/components/depth.tsx` | The React side: when to start, when to stop. |
 | `app/components/tilt.tsx`, `app/depth.css` | Cards that lean, keys that press, fields that are cut in. Plain CSS, mixed from the theme colours. |
@@ -54,3 +54,9 @@ from its top edge. Pictures need a transparent background and clear outlines.
 Air stands for health. A channel that is up is full of air; taking it down lets
 the air out and greys it. Keep that meaning if you add more: do not deflate
 something that is fine.
+
+The berry bead stands for one request. On the rail it rolls to the elected
+channel; in the four steps it visits the key, the piggy bank, the signpost and
+the receipt in turn, and each does its job when the bead lands. That journey
+runs once when the section is first seen and again on a click. Between journeys
+nothing is drawn.

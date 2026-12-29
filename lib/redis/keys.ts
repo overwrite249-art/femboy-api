@@ -6,9 +6,19 @@
  * into a key without being escaped first.
  */
 
-/** Colons are the namespace separator, so they must not survive in a segment. */
+import { createHash } from "node:crypto"
+
+/**
+ * Colons are the namespace separator, so they must not survive in a segment.
+ * A segment that had to be changed also gets a digest of the original: two
+ * group names in Cyrillic or Chinese used to become the same underscores, and
+ * one group was then answered with the channels cached for the other.
+ */
 export function seg(value: string): string {
-	return String(value).replace(/[^A-Za-z0-9_.\-*]/g, "_").slice(0, 128)
+	const text = String(value)
+	const safe = text.replace(/[^A-Za-z0-9_.\-*]/g, "_")
+	if (safe === text && text.length <= 128) return text
+	return `${safe.slice(0, 95)}~${createHash("sha256").update(text).digest("hex").slice(0, 32)}`
 }
 
 export const K = {

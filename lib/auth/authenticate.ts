@@ -55,6 +55,8 @@ export type Identity = {
 	allowedModels: string[]
 	rpmLimit: number
 	tpmLimit: number
+	/** The account's own requests per minute, shared by all of its keys. Absent: gateway default. */
+	accountRpmLimit?: number
 }
 
 export type AuthContext = {
@@ -225,6 +227,7 @@ export async function authenticate(req: Request): Promise<AuthContext> {
 		allowedIps: currentToken.allowedIps ?? [], allowedModels: currentToken.allowedModels ?? [],
 		rpmLimit: currentToken.rpmLimit ?? (currentUser.rpmLimit || config.defaultRpm),
 		tpmLimit: currentToken.tpmLimit ?? (currentUser.tpmLimit || config.defaultTpm),
+		accountRpmLimit: currentUser.rpmLimit || undefined,
 	}
 
 	if (identity.allowedIps.length > 0) {

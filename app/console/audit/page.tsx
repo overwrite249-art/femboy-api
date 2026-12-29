@@ -1,11 +1,11 @@
 "use client"
 import { useEffect, useState } from "react"
 import Link from "next/link"
-import { ChevronLeft, ChevronRight, Download, ShieldCheck } from "lucide-react"
+import { Download, ShieldCheck } from "lucide-react"
 import { preference } from "../../components/preferences.tsx"
 import { downloadCsv } from "../../../lib/console/client-utils.ts"
 import { auditSentence } from "../../../lib/console/audit-text.ts"
-import { Empty, ErrorNote, Loading, PageHeader, Panel, PersonOptions, RefreshButton, formatDate, useApi, useParam, usePeople, withQuery } from "../ui.tsx"
+import { Empty, ErrorNote, Loading, PageHeader, PageSteps, Panel, PersonOptions, RefreshButton, formatDate, useApi, useParam, usePeople, withQuery } from "../ui.tsx"
 
 type Entry = { _id: string; actorId?: string; actorRole?: string; action?: string; targetType?: string; targetId?: string; meta?: Record<string, unknown>; ipHash?: string; createdAt?: string }
 const SIZE = 50
@@ -25,7 +25,7 @@ export default function AuditPage() {
 	const [actor, setActor] = useParam("actor")
 	const [page, setPage] = useState(0)
 	useEffect(() => setPage(0), [area, actor])
-	const list = useApi<{ audit: Entry[]; names: Record<string, string>; quotaPerUnit: number }>(withQuery("/api/admin/audit", { limit: SIZE + 1, skip: page * SIZE, action: area, actorId: actor }))
+	const list = useApi<{ audit: Entry[]; names: Record<string, string>; quotaPerUnit: number }>(withQuery("/api/admin/audit", { limit: SIZE + 1, skip: page * SIZE, action: area, actorId: actor }), { keep: true })
 	const people = usePeople()
 	const names = list.data?.names ?? {}
 	const loaded = list.data?.audit ?? []
@@ -58,11 +58,11 @@ export default function AuditPage() {
 					<span className="filter-control"><select aria-label="Filter by area" value={area} onChange={(event) => setArea(event.target.value)}>{AREAS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></span>
 					<span className="filter-control"><select aria-label="Filter by person" value={actor} onChange={(event) => setActor(event.target.value)}><option value="">Anyone</option><PersonOptions people={people} value={actor} name={names[actor]} /></select></span>
 				</div>
-				{!list.data ? (list.loading ? <Loading rows={6} /> : null) : rows.length ? (
+				{!list.data || (list.loading && !rows.length) ? (list.loading ? <Loading rows={6} /> : null) : rows.length ? (
 					<div className="audit-days" aria-busy={list.loading || undefined}>
 						{[...days].map(([day, entries]) => (
 							<section key={day}>
-								<h3>{day}</h3>
+								<h2>{day}</h2>
 								<ul>
 									{entries.map((row) => {
 										const who = names[row.actorId ?? ""] ?? (row.actorId === "unknown" ? "Someone" : "A deleted user")
@@ -95,10 +95,7 @@ export default function AuditPage() {
 				{page > 0 || loaded.length > SIZE ? (
 					<div className="pagination">
 						<span className="hint">Page {page + 1}</span>
-						<div>
-							<button type="button" className="btn btn-small" disabled={page === 0 || list.loading} onClick={() => setPage(page - 1)}><ChevronLeft size={16} />Newer</button>
-							<button type="button" className="btn btn-small" disabled={loaded.length <= SIZE || list.loading} onClick={() => setPage(page + 1)}>Older<ChevronRight size={16} /></button>
-						</div>
+						<PageSteps page={page} more={loaded.length > SIZE} loading={list.loading} onPage={setPage} words={["Newer", "Older"]} />
 					</div>
 				) : null}
 			</Panel>

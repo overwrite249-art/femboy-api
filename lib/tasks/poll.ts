@@ -103,7 +103,8 @@ export function interpretPollResult(payload: unknown): Interpretation {
 			? progressRaw
 			: progressRaw + "%"
 		: "0%"
-	const reasonFields = ["failReason", "fail_reason", "error", "error_message", "message"]
+	// Kling's "message" is about the poll itself, so its own field goes first.
+	const reasonFields = ["task_status_msg", "failReason", "fail_reason", "error", "error_message", "message"]
 	// OpenAI-style jobs put the reason inside an error object.
 	const failReason = firstString(flat, reasonFields) || firstString(asRecord(flat.error), ["message", "code"])
 

@@ -482,8 +482,10 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 					const expiresAt = body.expiresAt === undefined || body.expiresAt === null || body.expiresAt === "" ? null : new Date(String(body.expiresAt))
 					if (expiresAt && Number.isNaN(expiresAt.getTime())) throw invalidRequest("the expiry is not a valid date", "expiresAt")
 					const batch = await createRedemptionBatch({
-						count: Number(body.count ?? 1),
-						quota: Number(body.quota ?? 0),
+						// As sent: Number() reads an empty amount as 0, which made codes
+						// worth nothing, and an unreadable count made a batch of none.
+						count: body.count ?? 1,
+						quota: body.quota,
 						createdBy: context.userId,
 						expiresAt,
 					})

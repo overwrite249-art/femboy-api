@@ -1,6 +1,8 @@
+import { config } from "../../../../../lib/config/env.ts"
 import { invalidRequest, notFound } from "../../../../../lib/http/errors.ts"
 import { errorResponse } from "../../../../../lib/http/respond.ts"
 import { handleRelayRequest } from "../../../../../lib/relay/entry.ts"
+import { jsonArrayStream } from "../../../../../lib/transform/index.ts"
 import type { Endpoint } from "../../../../../lib/transform/index.ts"
 
 export const runtime = "nodejs"
@@ -37,6 +39,19 @@ function parse(segments: string[]): { model: string; endpoint: Endpoint; stream:
 	}
 }
 
+/**
+ * Google sends events only to a client that asks for them with alt=sse. Any
+ * other, such as its older Python SDK over REST, parses one JSON array that
+ * arrives element by element.
+ */
+function asJsonArray(response: Response): Response {
+	if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) return response
+	const headers = new Headers(response.headers)
+	headers.set("content-type", "application/json; charset=utf-8")
+	const body = jsonArrayStream(response.body, { maxLineBytes: config.maxUpstreamResponseBytes })
+	return new Response(body, { status: response.status, headers })
+}
+
 export async function POST(
 	req: Request,
 	context: { params: Promise<{ path: string[] }> },
@@ -44,12 +59,13 @@ export async function POST(
 	try {
 		const { path } = await context.params
 		const { model, endpoint, stream } = parse(path ?? [])
-		return await handleRelayRequest(req, {
+		const response = await handleRelayRequest(req, {
 			endpoint,
 			clientDialect: "gemini",
 			model,
 			stream,
 		})
+		return stream && new URL(req.url).searchParams.get("alt") !== "sse" ? asJsonArray(response) : response
 	} catch (error) {
 		return errorResponse(error, "gemini", {})
 	}

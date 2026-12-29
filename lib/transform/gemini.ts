@@ -120,8 +120,10 @@ function fromGeminiParts(parts: unknown): {
 
 	for (const raw of asArray(parts)) {
 		const part = asRecord(raw)
-		if (part.functionCall !== undefined) {
-			const call = asRecord(part.functionCall)
+		const functionCall = field(part, "functionCall")
+		if (functionCall !== undefined) {
+			const call = asRecord(functionCall)
+			const signature = asString(field(part, "thoughtSignature"))
 			toolCalls.push({
 				id: `call_${randomHex(8)}`,
 				type: "function",
@@ -131,8 +133,8 @@ function fromGeminiParts(parts: unknown): {
 				},
 				// Where Google's own OpenAI-compatible endpoint puts it, so that
 				// clients which send it back there do so here as well.
-				...(asString(part.thoughtSignature) === "" ? {} : {
-					extra_content: { google: { thought_signature: part.thoughtSignature } },
+				...(signature === "" ? {} : {
+					extra_content: { google: { thought_signature: signature } },
 				}),
 			})
 			continue
@@ -560,8 +562,9 @@ export function geminiToOpenaiRequest(body: unknown, model: string): Record<stri
 		// Function responses become their own tool messages.
 		for (const rawPart of asArray(content.parts)) {
 			const part = asRecord(rawPart)
-			if (part.functionResponse === undefined) continue
-			const response = asRecord(part.functionResponse)
+			const functionResponse = field(part, "functionResponse")
+			if (functionResponse === undefined) continue
+			const response = asRecord(functionResponse)
 			const fnName = asString(response.name)
 			const queue = pendingIds.get(fnName) ?? []
 			messages.push({
@@ -658,7 +661,9 @@ export function openaiToGeminiResponse(body: unknown, requestedModel?: string): 
 		const choice = asRecord(rawChoice)
 		const message = asRecord(choice.message)
 		const parts: Array<Record<string, unknown>> = []
-		const text = asString(message.content)
+		// OpenAI puts a refusal in a field of its own and leaves the content empty.
+		const refusal = asString(message.refusal)
+		const text = asString(message.content) || refusal
 		if (text !== "") parts.push({ text })
 		for (const rawCall of asArray(message.tool_calls)) {
 			const fn = asRecord(asRecord(rawCall).function)
@@ -668,7 +673,7 @@ export function openaiToGeminiResponse(body: unknown, requestedModel?: string): 
 		}
 		return {
 			content: { role: "model", parts },
-			finishReason: finishReasonToGemini(choice.finish_reason),
+			finishReason: refusal !== "" ? "SAFETY" : finishReasonToGemini(choice.finish_reason),
 			index: asNumber(choice.index) || index,
 			safetyRatings: [],
 		}

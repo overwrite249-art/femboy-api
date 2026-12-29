@@ -42,7 +42,7 @@ import { billedModelFor, computeQuota } from "../usage/billing.ts"
 import { resolvePricing, usageSemanticFor } from "../pricing/index.ts"
 import { buildUpstreamHeaders } from "../http/headers.ts"
 import { errorSseChunk, jsonResponse, streamResponse } from "../http/respond.ts"
-import { GatewayError, fromStreamEvent, fromUpstream, malformedUpstreamBody, notImplemented } from "../http/errors.ts"
+import { GatewayError, fromStreamEvent, fromUpstream, malformedUpstreamBody, notImplemented, invalidRequest } from "../http/errors.ts"
 import { asArray, asNumber, asRecord, asString, sanitizeParsed } from "../util/json.ts"
 import { nowMs } from "../util/time.ts"
 import {
@@ -190,23 +190,56 @@ function toolCallsIn(wire: Dialect, endpoint: Endpoint, parsed: Record<string, u
 }
 
 /** Fields of a delta that are protocol rather than generated text. */
-const NOT_GENERATED = new Set(["type", "role", "id", "name", "signature"])
+const NOT_GENERATED = new Set(["type", "role", "id", "name", "signature", "stop_reason", "stop_sequence"])
+
+function measure(value: unknown, key = ""): number {
+	if (typeof value === "string") return NOT_GENERATED.has(key) ? 0 : value.length
+	if (Array.isArray(value)) return value.reduce((sum: number, item) => sum + measure(item, key), 0)
+	if (!value || typeof value !== "object") return 0
+	return Object.entries(value).reduce((sum, [name, item]) => sum + measure(item, name), 0)
+}
 
 /** Characters of generated text in one streamed chunk, whatever its dialect. */
 function generatedLength(chunk: Record<string, unknown>): number {
-	const measure = (value: unknown, key = ""): number => {
-		if (typeof value === "string") return NOT_GENERATED.has(key) ? 0 : value.length
-		if (Array.isArray(value)) return value.reduce((sum: number, item) => sum + measure(item, key), 0)
-		if (!value || typeof value !== "object") return 0
-		return Object.entries(value).reduce((sum, [name, item]) => sum + measure(item, name), 0)
-	}
 	return asArray(chunk.choices).reduce((sum: number, choice) =>
 		sum + measure(asRecord(choice).delta) + asString(asRecord(choice).text).length, measure(chunk.delta))
 }
 
+/** The same for a buffered completion. Attachments in the reply are not text. */
+function repliedLength(parsed: Record<string, unknown>): number {
+	return asArray(parsed.choices).reduce((sum: number, choice) => {
+		const { content, reasoning_content, tool_calls } = asRecord(asRecord(choice).message)
+		return sum + asString(content).length + asString(reasoning_content).length + measure(tool_calls) +
+			asString(asRecord(choice).text).length
+	}, 0)
+}
+
+/**
+ * Not every compatible provider reports usage. Left at zero, its answers are
+ * free, so they are charged for by their length, as abandoned streams are.
+ */
+function orEstimate(usage: NormalizedUsage, endpoint: Endpoint, promptEstimate: number, generated: number): NormalizedUsage {
+	if (endpoint !== "chat" && endpoint !== "completions") return usage
+	if (usage.promptTokens > 0 || usage.completionTokens > 0 || generated === 0) return usage
+	return { ...usage, promptTokens: promptEstimate, completionTokens: Math.ceil(generated / 4) }
+}
+
+/**
+ * Some providers accept a request and then report its failure with HTTP 200.
+ * A Responses object names its own failure in the same field and is a reply.
+ */
+function errorInReply(endpoint: Endpoint, parsed: Record<string, unknown>, secret: string, channelId: string): GatewayError | null {
+	if (!parsed.error || parsed.choices !== undefined || isResponsesEndpoint(endpoint)) return null
+	return fromStreamEvent({ error: redactProviderValue(parsed.error, secret) }, channelId)
+}
+
+const MAX_MODEL_NAME = 256
+
 export async function relay(input: RelayInput): Promise<Response> {
 	const { auth, body, model, stream, endpoint, clientDialect } = input
 	const identity = auth.identity
+	// It ends up in cache keys, the usage log and the monthly totals.
+	if (model.length > MAX_MODEL_NAME) throw invalidRequest(`the model name is longer than ${MAX_MODEL_NAME} characters`, "model")
 	const requestId = auth.requestId
 	const startedAt = auth.startedAt || nowMs()
 	const call = input.upstream ?? upstreamFetch
@@ -393,7 +426,10 @@ export async function relay(input: RelayInput): Promise<Response> {
 		const { response, wire, mappedModel, secret } = outcome.value
 		const firstByteMs = nowMs() - startedAt
 
-		if (!stream) {
+		// A provider that does not stream this model answers with plain JSON. Read
+		// as events it would come to nothing: an empty reply, and an unpaid one.
+		const plainReply = /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
+		if (!stream || plainReply) {
 			const text = await readCappedText(response)
 			let parsed: Record<string, unknown>
 			const limits = { flatNumbers: endpoint === "embeddings" || endpoint === "embeddings.batch" }
@@ -406,9 +442,11 @@ export async function relay(input: RelayInput): Promise<Response> {
 				await releaseLease()
 				throw malformedUpstreamBody()
 			}
+			const failure = errorInReply(endpoint, parsed, secret, outcome.channelId)
+			if (failure) throw failure
 
 			const usage = withToolCalls(
-				normalizeUsage(rawUsageOf(wire, parsed), semantic),
+				orEstimate(normalizeUsage(rawUsageOf(wire, parsed), semantic), endpoint, promptEstimate, repliedLength(parsed)),
 				endpoint,
 				toolCallsIn(wire, endpoint, parsed),
 			)
@@ -461,7 +499,11 @@ export async function relay(input: RelayInput): Promise<Response> {
 			// thing, so a client that asked for it is given one here.
 			usageFrame: wire !== "openai" && asRecord(body.stream_options).include_usage === true && input.usageInjected !== true,
 		})
-		const reader = sseEventStream(response.body).getReader()
+		// Pictures travel inside a single event, and are far longer than any line
+		// of text. They may be as large as they may be in a request.
+		const media = responsesStream || wire === "gemini" || endpoint === "images.generations"
+		const reader = sseEventStream(response.body, media
+			? { maxLineBytes: Math.max(config.maxSseLineBytes, config.maxRequestBodyBytes) } : {}).getReader()
 		const encoder = new TextEncoder()
 
 		// From here the reservation is owned by the stream. Nothing after this
@@ -495,7 +537,8 @@ export async function relay(input: RelayInput): Promise<Response> {
 			if (finished) return
 			finished = true
 			void reader.cancel().catch(() => {})
-			const usage = status === "aborted" ? abandonedUsage() : streamedUsage()
+			const usage = status === "aborted" ? abandonedUsage()
+				: status === "success" ? orEstimate(streamedUsage(), endpoint, promptEstimate, generated) : streamedUsage()
 			const tail = framer.finish(translator.usage())
 			if (!cancelled && tail !== "") controller.enqueue(encoder.encode(tail))
 			await settle({

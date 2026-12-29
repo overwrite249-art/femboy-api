@@ -87,10 +87,12 @@ async function candidateChannels(platform: string, group: string): Promise<Chann
 		{ type: platform, status: "enabled" },
 		{ sort: { priority: -1 }, limit: 50 },
 	)
+	// The same grant rule as model routing (serves()): "*" offers the channel to
+	// every group, and an empty list offers it to nobody.
 	return rows.filter((row) => {
 		if (row.autoDisabled) return false
 		const groups = row.groups ?? []
-		return groups.length === 0 || groups.includes(group)
+		return groups.includes(group) || groups.includes("*")
 	})
 }
 
@@ -180,7 +182,7 @@ export async function handleTaskSubmit(
 					)
 					if (!attempt.ok) {
 						const detail = await readCappedText(attempt).catch(() => "")
-						throw fromUpstream(attempt.status, sanitizeProviderError(detail, key.secret), channel._id)
+						throw fromUpstream(attempt.status, sanitizeProviderError(detail, key.secret), channel._id, attempt.headers.get("retry-after"))
 					}
 					response = attempt
 					used = channel
@@ -229,6 +231,7 @@ export async function handleTaskSubmit(
 					failReason: typeof payload.description === "string" && payload.description
 						? payload.description : "the provider refused this job",
 				})
+				await releaseSuccessSlot(identity, requestId)
 			} else {
 				// Nothing to poll. Whatever came back is the whole result.
 				await updateTask(task.taskId, {
