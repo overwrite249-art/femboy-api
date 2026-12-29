@@ -2619,3 +2619,31 @@ input[type="range"] {
 	text-transform: uppercase;
 	color: var(--accent);
 }
+
+/* ------------------------------------------------------------ soft pictures */
+
+/* An illustration and its 3D double (app/components/depth.tsx). The canvas is
+   laid over the picture, which stays in the layout and only fades out. */
+.soft-canvas {
+	position: absolute;
+	pointer-events: none;
+}
+
+img[data-soft][data-depth="on"] {
+	opacity: 0;
+}
+
+/* --------------------------------------------------------------- thickness */
+
+/* A card with a real edge that leans towards the pointer; the angles come from
+   app/components/tilt.tsx. `--lean` is how a card hangs when left alone. */
+[data-tilt] {
+	transform: perspective(1000px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg)) rotate(var(--lean, 0deg));
+	transition: transform 0.7s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+[data-tilting] {
+	transition-duration: 0.14s;
+	transition-timing-function: ease-out;
+	will-change: transform;
+}

@@ -75,6 +75,12 @@ sit next to the files in `public/fonts/`.
   group labels, sign-in kicker).
 - IBM Plex Mono 400: paths, ids, keys, code.
 
+## Depth
+
+Everything has a side as well as a face: cards are slabs, buttons are keys that
+go down when pressed, pictures sit on shelves. The illustrations themselves
+become 3D objects where the device can take it. See [depth.md](depth.md).
+
 ## Imagery
 
 Illustrations live in `public/images/` as transparent WebP: a hanging sweater

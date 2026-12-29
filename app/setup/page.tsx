@@ -1,5 +1,6 @@
 import Link from "next/link"
 import { ArrowRight, ArrowUpRight, ShieldCheck } from "lucide-react"
+import { SoftImage } from "../components/depth.tsx"
 import { Brand, ThemePicker } from "../components/interface.tsx"
 // The layout template adds the site name; writing it here doubled it.
 export const metadata = { title: "Deployment guide" }
@@ -29,14 +30,7 @@ export default function SetupGuide() {
 							repository.
 						</p>
 					</div>
-					<img
-						className="guide-art"
-						src="/images/yarn.webp"
-						alt=""
-						width={517}
-						height={560}
-						decoding="async"
-					/>
+					<SoftImage className="guide-art" src="/images/yarn.webp" width={517} height={560} puff={0.75} eager />
 				</div>
 				<ol className="guide-steps">
 					<li>

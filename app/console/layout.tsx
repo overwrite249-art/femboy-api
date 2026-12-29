@@ -44,6 +44,8 @@ import type { ConsoleUser } from "./api.ts"
 import { SessionContext, SessionRefreshContext } from "./session-context.tsx"
 import { formatUsd } from "./ui.tsx"
 import { Cat } from "../components/cats.tsx"
+import { SoftImage } from "../components/depth.tsx"
+import { TiltField } from "../components/tilt.tsx"
 import { matchesSearch } from "../../lib/console/client-utils.ts"
 
 type NavEntry = {
@@ -314,6 +316,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	return (
 		<SessionContext.Provider value={user}>
 		<SessionRefreshContext.Provider value={refreshSession}>
+			<TiltField />
 			<div className={"shell" + (compact ? " shell-compact" : "")}>
 				<a className="skip-link" href="#main-content">
 					Skip to content
@@ -397,14 +400,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 							<div className="empty">Redirecting to sign-in…</div>
 						) : !allowed ? (
 							<div className="restricted-state">
-								<img
-									className="state-art"
-									src="/images/wardrobe.webp"
-									alt=""
-									width={620}
-									height={524}
-									decoding="async"
-								/>
+								<SoftImage className="state-art" src="/images/wardrobe.webp" width={620} height={524} puff={0.4} gloss={0.15} eager />
 								<h1>{current?.root ? "This page is for root" : "This page is for admins"}</h1>
 								<p>
 									You are signed in as {user.displayName || user.username}. Ask{" "}

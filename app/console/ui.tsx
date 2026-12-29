@@ -8,7 +8,7 @@ import { api, messageOf } from "./api.ts"
 import { CopyButton } from "../components/interface.tsx"
 import { Cat } from "../components/cats.tsx"
 import type { CatColor } from "../components/cats.tsx"
-import { Spot } from "../components/spots.tsx"
+import { SoftImage, SoftSpot } from "../components/depth.tsx"
 import type { SpotName } from "../components/spots.tsx"
 import { preference } from "../components/preferences.tsx"
 import { CircleAlert, CircleCheck, Info, RefreshCw, Search, ChevronLeft, ChevronRight, X } from "lucide-react"
@@ -107,7 +107,7 @@ export function StatCard(props: {
 	sub?: ReactNode
 }) {
 	return (
-		<div className="card">
+		<div className="card" data-tilt="7">
 			<div className="card-label">{props.label}</div>
 			<div className="card-value">{props.value}</div>
 			{props.sub ? <div className="card-sub">{props.sub}</div> : null}
@@ -181,7 +181,7 @@ export function Empty({
 	return (
 		<div className="empty">
 			<div className="empty-scene" aria-hidden="true">
-				<Spot name={spot} />
+				<SoftSpot name={spot} />
 				<Cat className="cat-in-empty" pose="sit" color={cat} />
 			</div>
 			{children}
@@ -222,13 +222,7 @@ export function WelcomeBanner(props: {
 				) : null}
 			</div>
 			<div className="welcome-art" aria-hidden="true">
-				<img
-					src="/images/desk.webp"
-					alt=""
-					width={1100}
-					height={331}
-					decoding="async"
-				/>
+				<SoftImage src="/images/desk.webp" width={1100} height={331} puff={0.5} turn={0.4} eager />
 			</div>
 		</section>
 	)

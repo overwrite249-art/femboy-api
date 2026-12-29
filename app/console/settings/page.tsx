@@ -60,7 +60,7 @@ const PREFERENCE_ROWS: Array<{ name: PreferenceName; title: string; hint: string
 	{ name: "stitching", title: "Stitching", hint: "The dashed sewn edges on cards and dividers." },
 	{ name: "cats", title: "Cats", hint: "Lively cats hop around; calm ones just sit there." },
 	{ name: "motion", title: "Motion", hint: "Reduced turns off animation everywhere, cats included." },
-	{ name: "effects", title: "Effects", hint: "Light drops blur, shadows and looping motion for slow devices. Automatic decides from this device's speed." },
+	{ name: "effects", title: "Effects", hint: "Light swaps the 3D for flat drawings and drops blur, shadows and looping motion. Automatic decides from this device's speed." },
 	{ name: "numbers", title: "Numbers", hint: "How counts and quota balances are written." },
 	{ name: "dates", title: "Dates", hint: "Timestamps in logs, keys and the audit trail." },
 ]
@@ -93,7 +93,7 @@ function AppearanceSettings() {
 								onClick={() => setPreference(row.name, value as never)}
 							>
 								{row.name === "accent" ? (
-									<span className="pref-swatch" style={{ background: SWATCHES[value] }} />
+									<span className="pref-swatch" style={{ backgroundColor: SWATCHES[value] }} />
 								) : null}
 								{label}
 							</button>

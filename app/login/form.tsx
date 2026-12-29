@@ -8,6 +8,7 @@ import { ArrowLeft, Eye, EyeOff } from "lucide-react"
 import { Brand, ThemePicker } from "../components/interface.tsx"
 import { PROVIDER_TINT, ProviderIcon } from "../components/provider-icons.tsx"
 import { Cat } from "../components/cats.tsx"
+import { SoftImage } from "../components/depth.tsx"
 import { signInError } from "../../lib/console/sign-in-errors.ts"
 import { safeRedirect } from "../../lib/http/redirect.ts"
 
@@ -113,13 +114,7 @@ export default function LoginForm({
 				</div>
 				<figure className="auth-art-figure" aria-hidden="true">
 					<Cat className="cat-on-rack" pose="loaf" color="ginger" />
-					<img
-						src="/images/coat-rack.webp"
-						alt=""
-						width={438}
-						height={760}
-						decoding="async"
-					/>
+					<SoftImage src="/images/coat-rack.webp" width={438} height={760} puff={0.72} turn={0.6} eager />
 				</figure>
 			</div>
 			<div className="auth-panel">

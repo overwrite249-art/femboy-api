@@ -8,6 +8,7 @@ import { splitSiteName, useSiteName, CopyButton, Dialog, HangerMark } from "./in
 import { landingExamples } from "../../lib/landing/examples.ts";
 import styles from "../landing.module.css";
 import { CatRoute } from "./cats.tsx";
+import { RackDepth } from "./depth.tsx";
 
 
 export function LandingWordmark() {
@@ -211,7 +212,8 @@ export function RouteDemo() {
       </div>
       <div className={styles.rail} ref={rail}>
         <span className={styles.railBar} aria-hidden="true" />
-        <CatRoute along="li" className="cat-on-rail" color="lavender" start={1} height={48} />
+        <RackDepth className={styles.rackCanvas} down={down} elected={elected} />
+        <CatRoute along="li" className="cat-on-rail" color="lavender" start={1} height={48} flat />
         <span
           className={styles.courier}
           data-visible={travel !== null ? "true" : "false"}
@@ -231,6 +233,7 @@ export function RouteDemo() {
               >
                 <span
                   className={styles.hook}
+                  data-part="hook"
                   aria-hidden="true"
                   ref={(element) => {
                     hooks.current[index] = element;
@@ -364,7 +367,7 @@ export function LandingExamples() {
   const examples = landingExamples(origin);
   const language = languages[active];
   return (
-    <div className={styles.codePanel}>
+    <div className={styles.codePanel} data-tilt="3">
       <div className={styles.codeToolbar}>
         <span className={styles.codeDots} aria-hidden="true">
           <span />

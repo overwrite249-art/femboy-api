@@ -19,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import type { CSSProperties, MouseEvent, ReactNode } from "react"
 
 import { catsMayMove, enlistCat } from "./cat-life.ts"
+import { usePet } from "./depth.tsx"
 
 export type CatColor = "ginger" | "lavender" | "cream" | "tuxedo" | "grey" | "calico"
 export type CatPose = "sit" | "leap" | "loaf" | "peek"
@@ -248,14 +249,19 @@ export function Cat({
 	color = "ginger",
 	className = "",
 	style,
+	flat = false,
 }: {
 	pose?: CatPose
 	color?: CatColor
 	className?: string
 	style?: CSSProperties
+	/** Part of a bigger 3D scene that brings its own cat. */
+	flat?: boolean
 }) {
 	const { petted, extras, onClick } = usePetting()
+	const canvas = useRef<HTMLCanvasElement>(null)
 	const ref = useLife(pose === "loaf" ? ["breathe", "tail", "dream", "ear"] : ["blink", "blink", "tail", "ear", "look", "tilt"])
+	usePet(ref, canvas, pose === "loaf" ? "loaf" : "sit", color, petted, !flat)
 	return (
 		<span
 			ref={ref}
@@ -266,6 +272,7 @@ export function Cat({
 			onClick={onClick}
 		>
 			<CatSvg poses={[pose]} coat={color} />
+			<canvas ref={canvas} className="cat-canvas" />
 			{pose === "loaf" ? (
 				<span className="cat-zzz">
 					<i>z</i>
@@ -294,6 +301,7 @@ export function CatRoute({
 	className = "",
 	start = 0,
 	height = 44,
+	flat = false,
 }: {
 	along: string
 	color?: CatColor
@@ -302,11 +310,15 @@ export function CatRoute({
 	start?: number
 	/** How high a hop goes, in pixels. */
 	height?: number
+	/** Part of a bigger 3D scene that brings its own cat. */
+	flat?: boolean
 }) {
 	const { petted, extras, onClick } = usePetting()
+	const canvas = useRef<HTMLCanvasElement>(null)
 	const track = useRef<HTMLSpanElement>(null)
 	const lift = useRef<HTMLSpanElement>(null)
 	const ref = useLife(["blink", "tail", "look", "hop", "hop"])
+	usePet(ref, canvas, "sit", color, petted, !flat)
 	const state = useRef({ index: start, step: 1 })
 	const [facing, setFacing] = useState<"left" | "right">("right")
 
@@ -384,6 +396,7 @@ export function CatRoute({
 					onClick={onClick}
 				>
 					<CatSvg poses={["sit", "leap"]} coat={color} />
+					<canvas ref={canvas} className="cat-canvas" />
 					{extras}
 				</span>
 			</span>

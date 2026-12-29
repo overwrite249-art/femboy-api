@@ -1,0 +1,339 @@
+/*
+ * Thickness for the console, the sign-in page and the setup guide.
+ *
+ * Everything in here is made of the same few materials: cards are slabs with
+ * a visible side, buttons are keys that go down when pressed, fields and
+ * tracks are cut into the surface. All colours are mixed from the theme, so
+ * every accent colour, dark mode and the operator's own accent come out right.
+ *
+ * Loaded after the other sheets on purpose; it only changes how things are
+ * lit, never where they are.
+ */
+
+:root {
+	--slab-side: color-mix(in srgb, var(--border) 82%, var(--text));
+	--glint: rgba(255, 255, 255, 0.95);
+	--drop-colour: rgba(42, 37, 80, 0.34);
+	--slab: inset 0 1.5px 0 var(--glint), 0 5px 0 -0.5px var(--slab-side), 0 26px 34px -24px var(--drop-colour);
+	--well: inset 0 2.5px 4px -1px color-mix(in srgb, var(--text) 26%, transparent), inset 0 -1px 0 var(--glint);
+	--key-side: color-mix(in srgb, var(--border) 74%, var(--text));
+	/* Highlights on keys, on round things, and on tinted notes. */
+	--sheen-key: rgba(255, 255, 255, 0.4);
+	--sheen-ball: rgba(255, 255, 255, 0.78);
+	--sheen-note: rgba(255, 255, 255, 0.5);
+	--note-side: color-mix(in srgb, currentColor 25%, var(--canvas));
+	--sheen-banner: rgba(255, 255, 255, 0.2);
+	--card-light: 1;
+}
+
+:root[data-theme="dark"] {
+	--slab-side: color-mix(in srgb, var(--surface) 55%, #000);
+	--glint: rgba(255, 255, 255, 0.09);
+	--drop-colour: rgba(0, 0, 0, 0.75);
+	--well: inset 0 3px 6px -1px rgba(0, 0, 0, 0.55), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+	--key-side: #15112a;
+	--sheen-key: rgba(255, 255, 255, 0.075);
+	--sheen-ball: rgba(255, 255, 255, 0.21);
+	--sheen-note: rgba(255, 255, 255, 0.09);
+	--note-side: rgba(0, 0, 0, 0.4);
+	--sheen-banner: rgba(255, 255, 255, 0.08);
+	--card-light: 0.16;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme="light"]):not([data-theme="dark"]) {
+		--slab-side: color-mix(in srgb, var(--surface) 55%, #000);
+		--glint: rgba(255, 255, 255, 0.09);
+		--drop-colour: rgba(0, 0, 0, 0.75);
+		--well: inset 0 3px 6px -1px rgba(0, 0, 0, 0.55), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+		--key-side: #15112a;
+		--sheen-key: rgba(255, 255, 255, 0.075);
+		--sheen-ball: rgba(255, 255, 255, 0.21);
+		--sheen-note: rgba(255, 255, 255, 0.09);
+		--note-side: rgba(0, 0, 0, 0.4);
+		--sheen-banner: rgba(255, 255, 255, 0.08);
+		--card-light: 0.16;
+	}
+}
+
+/* Blur is what costs a weak device; the solid sides are free and stay. */
+:root[data-lite="on"] {
+	--slab: inset 0 1.5px 0 var(--glint), 0 4px 0 -0.5px var(--slab-side);
+	--well: inset 0 2px 0 color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+/* ------------------------------------------------------------------- slabs */
+
+.panel,
+.card,
+.cards > .card + .card,
+.state-list,
+.feature,
+.job-card,
+.setup-status-banner,
+.guide-steps > li,
+.auth-card {
+	box-shadow: var(--slab);
+}
+
+.card[data-tilt] {
+	--lean: 0deg;
+	transform-style: preserve-3d;
+}
+
+/* The figure stands a little off its card while the card leans. */
+.card[data-tilt] .card-value {
+	transform: translateZ(0);
+	transition: transform 0.4s cubic-bezier(0.2, 1.4, 0.4, 1);
+	text-shadow: 0 1px 0 var(--glint);
+}
+
+.card[data-tilting] .card-value { transform: translateZ(26px); }
+
+/* A soft light under the pointer. */
+.card[data-tilting]::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	background: radial-gradient(220px circle at var(--shine-x, 50%) var(--shine-y, 0%), color-mix(in srgb, #fff 42%, transparent), transparent 70%);
+	opacity: var(--card-light);
+	pointer-events: none;
+}
+
+
+.card-label::after {
+	box-shadow: inset 0 0 0 2px var(--border), inset 0 3px 3px color-mix(in srgb, var(--text) 38%, transparent);
+}
+
+.callout,
+.attention a {
+	box-shadow: inset 0 1.5px 0 var(--sheen-note), 0 3px 0 -0.5px var(--note-side);
+}
+
+
+.dialog {
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 8px 0 -1px var(--slab-side), 0 50px 70px -26px var(--drop-colour);
+}
+
+.toast { box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.22), 0 5px 0 -0.5px color-mix(in srgb, var(--toast-bg) 60%, #000), 0 24px 40px -18px var(--drop-colour); }
+
+/* -------------------------------------------------------------------- keys */
+
+.btn {
+	background-image: linear-gradient(var(--sheen-key), transparent 60%);
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 3px 0 var(--key-side), 0 9px 10px -6px var(--drop-colour);
+}
+
+
+.btn:hover:not(:disabled) {
+	transform: translateY(-1px);
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 4px 0 var(--key-side), 0 12px 12px -7px var(--drop-colour);
+}
+
+.btn:active:not(:disabled) {
+	transform: translateY(3px);
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 0 0 var(--key-side), 0 2px 3px -1px var(--drop-colour);
+	transition-duration: 0.04s;
+}
+
+.btn-primary,
+:root[data-theme="light"] .btn-primary {
+	background-image: linear-gradient(rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0) 62%);
+	box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.42), 0 4px 0 var(--accent-shadow), 0 12px 14px -7px color-mix(in srgb, var(--accent-shadow) 70%, transparent);
+}
+
+.btn-primary:hover:not(:disabled) {
+	box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.42), 0 5px 0 var(--accent-shadow), 0 15px 16px -8px color-mix(in srgb, var(--accent-shadow) 70%, transparent);
+}
+
+.btn-primary:active:not(:disabled) {
+	transform: translateY(4px);
+	box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.25), 0 0 0 var(--accent-shadow), 0 2px 3px -1px var(--accent-shadow);
+}
+
+.btn-danger-solid,
+.btn-danger-solid:hover:not(:disabled) {
+	background-image: linear-gradient(rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 62%);
+	box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.4), 0 4px 0 #6e0d1d, 0 12px 14px -7px rgba(110, 13, 29, 0.7);
+}
+
+.btn-danger-solid:active:not(:disabled) {
+	transform: translateY(4px);
+	box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.25), 0 0 0 #6e0d1d;
+}
+
+/* A key that cannot be pressed is already down. */
+.btn:disabled {
+	transform: translateY(2px);
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 1px 0 var(--key-side);
+}
+
+.btn-primary:disabled,
+:root[data-theme="light"] .btn-primary:disabled { box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.3), 0 1px 0 var(--accent-shadow); }
+
+.welcome .btn { box-shadow: inset 0 1.5px 0 var(--glint), 0 4px 0 var(--banner-btn-border), 0 13px 14px -8px rgba(60, 10, 40, 0.6); }
+.welcome .btn:hover:not(:disabled) { box-shadow: inset 0 1.5px 0 var(--glint), 0 5px 0 var(--banner-btn-border), 0 16px 16px -8px rgba(60, 10, 40, 0.6); }
+
+.welcome .btn-primary,
+.welcome .btn-primary:hover:not(:disabled) {
+	box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.28), 0 5px 0 var(--banner-primary-shadow), 0 14px 16px -8px rgba(60, 10, 40, 0.6);
+}
+
+.welcome .btn:active:not(:disabled) {
+	transform: translateY(4px);
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 0 0 var(--banner-btn-border);
+}
+
+.brand-mark {
+	background-image: linear-gradient(rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0) 60%);
+	box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.5), 0 3px 0 var(--accent-shadow), 0 9px 9px -5px color-mix(in srgb, var(--accent-shadow) 60%, transparent);
+}
+
+.icon-btn:active:not(:disabled) { transform: translateY(1.5px) scale(0.95); }
+
+kbd { box-shadow: inset 0 1px 0 var(--glint); }
+
+/* The current page is a key held down in the sidebar. */
+.nav-item { transition: background 0.16s, transform 0.16s, box-shadow 0.16s; }
+.nav-item:active { transform: translateY(1px); }
+
+.nav-item.active {
+	background-image: linear-gradient(var(--sheen-key), transparent 70%);
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 3px 0 color-mix(in srgb, var(--nav-active) 78%, var(--text)), 0 9px 10px -7px var(--drop-colour);
+}
+
+
+.avatar {
+	background-image: radial-gradient(circle at 34% 24%, var(--sheen-ball), transparent 58%);
+	box-shadow: inset 0 -3px 0 color-mix(in srgb, var(--accent) 16%, transparent), 0 0 0 2px var(--nav), 0 0 0 3.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.person .avatar { box-shadow: inset 0 -3px 0 color-mix(in srgb, var(--accent) 16%, transparent), 0 2px 0 color-mix(in srgb, var(--accent) 30%, var(--border)); }
+
+.pill { box-shadow: inset 0 1px 0 var(--sheen-note), 0 1.5px 0 var(--note-side); }
+
+/* Chips you can pick from: small keys, and the picked one stays down. */
+.pref-choice {
+	background-image: linear-gradient(var(--sheen-key), transparent 70%);
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 2.5px 0 var(--key-side);
+	transition: transform 0.14s, box-shadow 0.14s, border-color 0.14s, background-color 0.14s;
+}
+
+.pref-choice:active { transform: translateY(2.5px); box-shadow: inset 0 1.5px 0 var(--glint); }
+
+.pref-choice[aria-pressed="true"] {
+	transform: translateY(2px);
+	background-image: none;
+	box-shadow: inset 0 0 0 1px var(--accent), inset 0 3px 4px -1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.pref-swatch {
+	background-image: radial-gradient(circle at 34% 26%, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0) 52%);
+	box-shadow: inset 0 -2px 2px rgba(0, 0, 0, 0.28);
+}
+
+/* ------------------------------------------------------------------- wells */
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+select,
+textarea,
+.search-field,
+.command-trigger {
+	box-shadow: var(--well);
+}
+
+.search-field input,
+.command-search input { box-shadow: none !important; }
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):focus,
+select:focus,
+textarea:focus,
+.search-field:focus-within {
+	box-shadow: var(--well), 0 0 0 4px var(--accent-soft);
+}
+
+/* A choice is a small key sitting in a tray. */
+.segmented,
+.theme-picker { box-shadow: var(--well); }
+
+.segmented button.active.active,
+.theme-picker button.selected {
+	background-image: linear-gradient(var(--sheen-key), transparent 75%);
+	box-shadow: inset 0 1.5px 0 var(--glint), 0 2.5px 0 color-mix(in srgb, var(--accent) 34%, var(--border)), 0 7px 7px -5px var(--drop-colour);
+}
+
+
+.site-toggle-track { box-shadow: inset 0 3px 4px -1px rgba(20, 8, 40, 0.45), inset 0 -1px 0 rgba(255, 255, 255, 0.25); }
+
+.site-toggle-track::after {
+	background: radial-gradient(circle at 36% 26%, #fff 20%, #efe6ee 62%, #d3c5d2);
+	box-shadow: 0 2.5px 3px rgba(20, 8, 40, 0.42), inset 0 -1.5px 1px rgba(42, 37, 80, 0.16);
+}
+
+.bar { box-shadow: var(--well); }
+
+/* A rod of coloured glass: light along the top, dark underneath. */
+.bar > span { background-image: linear-gradient(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0) 45%, rgba(20, 8, 40, 0.24)); }
+
+/* ------------------------------------------------------------------- chart */
+
+/* Blocks with a lit top and a shaded right side. The front still starts at
+   zero and ends exactly at the value, so nothing about reading it changes. */
+.day-chart-bar::after {
+	border-radius: 3px 3px 0 0;
+	background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0) 45%);
+	box-shadow: inset 0 4px 0 color-mix(in srgb, #fff 42%, var(--accent)), inset -4px 0 0 color-mix(in srgb, #000 24%, var(--accent));
+}
+
+.day-chart-bar[data-zero]::after { box-shadow: none; }
+.day-chart-slot[data-active] .day-chart-bar { filter: brightness(1.08); }
+
+@media (max-width: 760px) {
+	.day-chart-bar::after { box-shadow: inset 0 3px 0 color-mix(in srgb, #fff 42%, var(--accent)), inset -2px 0 0 color-mix(in srgb, #000 24%, var(--accent)); }
+}
+
+/* ------------------------------------------------------------------ banner */
+
+.welcome {
+	background-image: radial-gradient(90% 120% at 12% 0%, var(--sheen-banner), transparent 60%);
+	box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.45), 0 7px 0 -0.5px color-mix(in srgb, var(--banner) 74%, #1a0a2a), 0 34px 40px -26px color-mix(in srgb, var(--banner) 60%, #1a0a2a);
+}
+
+
+.welcome::before,
+.auth-art::before {
+	background-image: linear-gradient(rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0) 40%, rgba(0, 0, 0, 0.3));
+	box-shadow: 0 12px 10px -3px color-mix(in srgb, var(--banner) 62%, #1a0a2a);
+}
+
+:root[data-lite="on"] :is(.welcome::before, .auth-art::before) { box-shadow: 0 3px 0 rgba(42, 37, 80, 0.18); }
+
+.welcome-art { position: relative; }
+
+/* --------------------------------------------------------- 3D illustrations */
+
+.auth-art-figure,
+.guide-head { position: relative; }
+
+.empty-scene::before { box-shadow: inset 0 -8px 0 color-mix(in srgb, var(--art-backdrop) 82%, var(--text)), inset 0 3px 0 var(--glint); }
+
+/* The drawing in an empty state, as a box the 3D double can be laid over. */
+.spot-box { position: relative; display: block; }
+.spot-box[data-depth="on"] > .spot { opacity: 0; }
+
+/* A cat drawn by the 3D engine; the flat one underneath keeps its place. */
+.cat-canvas { position: absolute; pointer-events: none; }
+.cat[data-depth="on"] > .cat-svg { opacity: 0; }
+
+.guide-steps > li::before {
+	background-image: radial-gradient(circle at 35% 24%, var(--sheen-ball), transparent 56%);
+	box-shadow: inset 0 -3px 0 color-mix(in srgb, var(--accent) 16%, transparent), 0 3px 0 color-mix(in srgb, var(--accent) 34%, var(--border)), 0 9px 8px -5px var(--drop-colour);
+}
+
+
+
+/* On a phone the search is just an icon, with no field to cut in. */
+@media (max-width: 760px) {
+	.command-trigger { box-shadow: none; }
+}
