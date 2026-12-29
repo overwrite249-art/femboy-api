@@ -55,7 +55,11 @@ type Overview = {
 
 const TONE_ICON = { bad: CircleAlert, warn: TriangleAlert, info: Info }
 
+/** Where only root can act; the page turns an admin away or has nothing to change. */
+const ROOT_PAGES = ["/console/setup", "/console/site"]
+
 function AttentionList({ items }: { items: Attention[] }) {
+	const root = useSession()?.role === "root"
 	if (!items.length)
 		return (
 			<div className="all-well">
@@ -67,16 +71,25 @@ function AttentionList({ items }: { items: Attention[] }) {
 		<ul className="attention">
 			{items.map((item) => {
 				const Icon = TONE_ICON[item.tone]
+				const body = (note = "") => (
+					<>
+						<Icon size={20} aria-hidden="true" />
+						<span>
+							<strong>{item.title}</strong>
+							<small>{item.detail}{note}</small>
+						</span>
+					</>
+				)
 				return (
 					<li key={item.id} data-tone={item.tone}>
-						<Link href={item.href}>
-							<Icon size={20} aria-hidden="true" />
-							<span>
-								<strong>{item.title}</strong>
-								<small>{item.detail}</small>
-							</span>
-							<ChevronRight size={18} aria-hidden="true" />
-						</Link>
+						{!root && ROOT_PAGES.includes(item.href) ? (
+							<div>{body(" Only root can change this.")}</div>
+						) : (
+							<Link href={item.href}>
+								{body()}
+								<ChevronRight size={18} aria-hidden="true" />
+							</Link>
+						)}
 					</li>
 				)
 			})}
@@ -110,6 +123,7 @@ function since(value: string): string {
 
 /** Loaded on its own, so a slow database never holds up the overview. */
 function SystemPanel() {
+	const root = useSession()?.role === "root"
 	const health = useApi<Health>("/api/admin/health")
 	const data = health.data
 	const far = Boolean(data?.database.ms && data.database.ms > FAR_MS)
@@ -130,7 +144,7 @@ function SystemPanel() {
 							<div>
 								<dt>Scheduler</dt>
 								<dd data-tone={data.scheduler.failing.length ? "warn" : undefined}>{data.scheduler.lastRunAt ? since(data.scheduler.lastRunAt) : "No run yet"}</dd>
-								<dd className="hint">{data.scheduler.failing.length ? `failing: ${data.scheduler.failing.slice(0, 2).join(", ")}` : data.scheduler.lastRunAt ? `${data.scheduler.jobs.length} ${data.scheduler.jobs.length === 1 ? "job" : "jobs"} reporting` : <Link className="link" href="/console/setup">Connect it</Link>}</dd>
+								<dd className="hint">{data.scheduler.failing.length ? `failing: ${data.scheduler.failing.slice(0, 2).join(", ")}` : data.scheduler.lastRunAt ? `${data.scheduler.jobs.length} ${data.scheduler.jobs.length === 1 ? "job" : "jobs"} reporting` : root ? <Link className="link" href="/console/setup">Connect it</Link> : "root connects it"}</dd>
 							</div>
 							<div>
 								<dt>Server</dt>

@@ -26,6 +26,7 @@
  */
 
 import { COLLECTIONS, getDb, tasks } from "../db/index.ts"
+import type { Database } from "../db/driver.ts"
 import type { TaskDoc, TaskPlatform, TokenDoc, UserDoc } from "../db/types.ts"
 import { notFound } from "../http/errors.ts"
 import { randomAlphanumeric, randomHex } from "../util/crypto.ts"
@@ -125,6 +126,19 @@ export async function listTasks(
 
 export async function updateTask(taskId: string, patch: Partial<TaskDoc>): Promise<void> {
 	await (await tasks()).updateOne({ taskId }, { $set: patch as Record<string, unknown> })
+}
+
+/**
+ * Records a poll result, unless the job already ended. Runs overlap when a
+ * provider is slow, and a late "still running" must not reopen a job that a
+ * quicker run has already closed and refunded.
+ */
+export async function updateOpenTask(taskId: string, patch: Partial<TaskDoc>): Promise<boolean> {
+	const result = await (await tasks()).updateOne(
+		{ taskId, status: { $nin: TERMINAL_STATUSES } },
+		{ $set: patch as Record<string, unknown> },
+	)
+	return result.matchedCount > 0
 }
 
 export async function markSubmitted(taskId: string, upstreamTaskId: string): Promise<void> {
@@ -257,22 +271,42 @@ export function rewriteTaskId(value: unknown, from: string, to: string, depth = 
  * Expired jobs are not refunded: the provider may still have done the work.
  */
 export async function refundFailedTask(taskId: string): Promise<number> {
+	return await (await getDb()).transaction((db) => refundWithin(db, taskId))
+}
+
+/**
+ * Closes a job as failed and returns its charge, in one transaction. A failed
+ * job is never polled again, so closing it first and refunding afterwards
+ * kept the money for good whenever the refund hit a database error. This way
+ * the job stays open instead and the next poll tries both again.
+ */
+export async function failTask(taskId: string, patch: Partial<TaskDoc>): Promise<boolean> {
 	return await (await getDb()).transaction(async (db) => {
-		const claimed = await db.collection<TaskDoc>(COLLECTIONS.tasks).findOneAndUpdate(
-			{ taskId, status: "failure", quotaRefunded: { $ne: true }, quota: { $gt: 0 } },
-			{ $set: { quotaRefunded: true, refundedAt: new Date() } },
+		const closed = await db.collection<TaskDoc>(COLLECTIONS.tasks).updateOne(
+			{ taskId, status: { $nin: TERMINAL_STATUSES } },
+			{ $set: { ...patch, status: "failure", finishTime: new Date() } },
 		)
-		if (!claimed) return 0
-		const amount = Math.max(0, Math.floor(Number(claimed.quota) || 0))
-		if (amount === 0) return 0
-		await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
-			{ _id: claimed.userId },
-			{ $inc: { quota: amount, usedQuota: -amount }, $set: { updatedAt: new Date() } },
-		)
-		await db.collection<TokenDoc>(COLLECTIONS.tokens).updateOne(
-			{ _id: claimed.tokenId, userId: claimed.userId },
-			{ $inc: { ...(claimed.tokenLimited !== false ? { quota: amount } : {}), usedQuota: -amount } },
-		)
-		return amount
+		if (!closed.matchedCount) return false
+		await refundWithin(db, taskId)
+		return true
 	})
+}
+
+async function refundWithin(db: Database, taskId: string): Promise<number> {
+	const claimed = await db.collection<TaskDoc>(COLLECTIONS.tasks).findOneAndUpdate(
+		{ taskId, status: "failure", quotaRefunded: { $ne: true }, quota: { $gt: 0 } },
+		{ $set: { quotaRefunded: true, refundedAt: new Date() } },
+	)
+	if (!claimed) return 0
+	const amount = Math.max(0, Math.floor(Number(claimed.quota) || 0))
+	if (amount === 0) return 0
+	await db.collection<UserDoc>(COLLECTIONS.users).updateOne(
+		{ _id: claimed.userId },
+		{ $inc: { quota: amount, usedQuota: -amount }, $set: { updatedAt: new Date() } },
+	)
+	await db.collection<TokenDoc>(COLLECTIONS.tokens).updateOne(
+		{ _id: claimed.tokenId, userId: claimed.userId },
+		{ $inc: { ...(claimed.tokenLimited !== false ? { quota: amount } : {}), usedQuota: -amount } },
+	)
+	return amount
 }

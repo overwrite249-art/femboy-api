@@ -29,6 +29,7 @@ import {
 	enforceRequestLimits,
 	enforceSuccessWindow,
 	enforceTokenBudget,
+	releaseSuccessSlot,
 } from "../ratelimit/index.ts"
 import { finalizeQuota, preConsumedQuota, releaseQuota, reserveQuota } from "../quota/index.ts"
 import { withChannelRetry } from "../routing/retry.ts"
@@ -41,16 +42,18 @@ import { billedModelFor, computeQuota } from "../usage/billing.ts"
 import { resolvePricing, usageSemanticFor } from "../pricing/index.ts"
 import { buildUpstreamHeaders } from "../http/headers.ts"
 import { errorSseChunk, jsonResponse, streamResponse } from "../http/respond.ts"
-import { GatewayError, fromUpstream, malformedUpstreamBody, notImplemented } from "../http/errors.ts"
-import { asNumber, asRecord, sanitizeParsed } from "../util/json.ts"
+import { GatewayError, fromStreamEvent, fromUpstream, malformedUpstreamBody, notImplemented } from "../http/errors.ts"
+import { asArray, asNumber, asRecord, asString, sanitizeParsed } from "../util/json.ts"
 import { nowMs } from "../util/time.ts"
 import {
+	anthropicUsageRecord,
 	createStreamTranslator,
 	dialectFor,
-	isOpenaiOnlyEndpoint,
 	isResponsesEndpoint,
 	providerAuthHeaders,
+	searchQueriesFromGemini,
 	sseEventStream,
+	toolCallsFromResponses,
 	transformRequest,
 	transformResponse,
 	upstreamUrlFor,
@@ -118,12 +121,30 @@ function concurrencyCeiling(identity: Identity): number {
  */
 function estimatePromptTokens(body: Record<string, unknown>): number {
 	let size = 0
+	let images = 0
 	try {
-		size = JSON.stringify(body)?.length ?? 0
+		size = JSON.stringify(body, function (this: unknown, _key, value: unknown) {
+			if (typeof value !== "string" || !isInlineImage(this, value)) return value
+			images++
+			return ""
+		})?.length ?? 0
 	} catch {
 		size = 0
 	}
-	return Math.max(1, Math.ceil(size / 4))
+	return Math.max(1, Math.ceil(size / 4) + images * IMAGE_TOKENS)
+}
+
+/**
+ * Providers price an image by its dimensions, about this much for a large one.
+ * Counting its base64 as text made one photo look like a million tokens and
+ * refused it to accounts that could easily pay for it.
+ */
+const IMAGE_TOKENS = 1_500
+
+function isInlineImage(holder: unknown, value: string): boolean {
+	if (value.startsWith("data:image/")) return true
+	const { data, media_type, mimeType, mime_type } = asRecord(holder)
+	return data === value && [media_type, mimeType, mime_type].some((type) => asString(type).startsWith("image/"))
 }
 
 function estimateCompletionTokens(body: Record<string, unknown>): number {
@@ -138,16 +159,49 @@ function estimateCompletionTokens(body: Record<string, unknown>): number {
 	return Math.min(Math.max(0, asked), 4096)
 }
 
-function speaksOpenai(channel: { type: string }): boolean {
+function speaks(channel: { type: string }, dialect: Dialect): boolean {
 	try {
-		return dialectFor(channel.type) === "openai"
+		return dialectFor(channel.type) === dialect
 	} catch {
 		return false
 	}
 }
 
 function rawUsageOf(dialect: Dialect, parsed: Record<string, unknown>): unknown {
-	return dialect === "gemini" ? parsed.usageMetadata : parsed.usage
+	if (dialect === "gemini") return parsed.usageMetadata
+	return dialect === "anthropic" ? anthropicUsageRecord(parsed.usage) : parsed.usage
+}
+
+/**
+ * Adds what the provider charges per call on top of tokens. Anthropic counts
+ * its searches in usage; the others leave them to be found in the reply.
+ */
+function withToolCalls(usage: NormalizedUsage, endpoint: Endpoint, calls: Record<string, number> = {}): NormalizedUsage {
+	const toolCalls = { ...usage.toolCalls, ...calls }
+	// The endpoint is one search per request, whatever its reply looks like.
+	if (endpoint === "search") toolCalls.web_search ??= 1
+	return { ...usage, toolCalls }
+}
+
+function toolCallsIn(wire: Dialect, endpoint: Endpoint, parsed: Record<string, unknown>): Record<string, number> {
+	if (isResponsesEndpoint(endpoint)) return toolCallsFromResponses(parsed.output)
+	const queries = wire === "gemini" ? new Set(searchQueriesFromGemini(parsed)).size : 0
+	return queries > 0 ? { google_search: queries } : {}
+}
+
+/** Fields of a delta that are protocol rather than generated text. */
+const NOT_GENERATED = new Set(["type", "role", "id", "name", "signature"])
+
+/** Characters of generated text in one streamed chunk, whatever its dialect. */
+function generatedLength(chunk: Record<string, unknown>): number {
+	const measure = (value: unknown, key = ""): number => {
+		if (typeof value === "string") return NOT_GENERATED.has(key) ? 0 : value.length
+		if (Array.isArray(value)) return value.reduce((sum: number, item) => sum + measure(item, key), 0)
+		if (!value || typeof value !== "object") return 0
+		return Object.entries(value).reduce((sum, [name, item]) => sum + measure(item, name), 0)
+	}
+	return asArray(chunk.choices).reduce((sum: number, choice) =>
+		sum + measure(asRecord(choice).delta) + asString(asRecord(choice).text).length, measure(chunk.delta))
 }
 
 export async function relay(input: RelayInput): Promise<Response> {
@@ -167,6 +221,10 @@ export async function relay(input: RelayInput): Promise<Response> {
 	await enforceSuccessWindow(identity, requestId)
 
 	const lease = await acquireConcurrency("user", identity.userId, concurrencyCeiling(identity))
+		.catch(async (error: unknown) => {
+			await releaseSuccessSlot(identity, requestId)
+			throw error
+		})
 	let leaseReleased = false
 	const releaseLease = async (): Promise<void> => {
 		if (leaseReleased) return
@@ -249,6 +307,7 @@ export async function relay(input: RelayInput): Promise<Response> {
 				},
 				{ buffered: input.recordBuffered ?? true },
 			).catch(() => {})
+			if (args.status === "error") await releaseSuccessSlot(identity, requestId)
 			await releaseLease()
 			if (settlementError) throw settlementError
 		}
@@ -267,23 +326,26 @@ export async function relay(input: RelayInput): Promise<Response> {
 				maxAttempts: input.maxAttempts ?? Math.max(1, Math.min(ceiling, requestedAttempts)),
 				budgetMs: input.budgetMs,
 				random: input.random,
-				// Only OpenAI-dialect channels can serve Responses/search bodies, so
-				// other channels are skipped at election instead of failing (and
-				// being penalised by the breaker) after the fact.
-				accept: isOpenaiOnlyEndpoint(endpoint) ? speaksOpenai : undefined,
+				// Only chat is translated between dialects. Everything else needs a
+				// channel that speaks the client's own, so other channels are skipped
+				// at election instead of failing (and being penalised by the breaker)
+				// after the fact.
+				accept: endpoint === "chat" ? undefined : (channel) => speaks(channel, clientDialect),
 			},
 			async (context: AttemptContext) => {
 				const wire = dialectFor(context.channel.type)
-				// Responses/search bodies have no translation into another dialect;
-				// sending one to Anthropic or Gemini would be a confusing upstream 400.
-				if (isOpenaiOnlyEndpoint(endpoint) && wire !== "openai") {
-					throw notImplemented(`this endpoint needs an OpenAI-compatible channel, not ${context.channel.type}`)
+				// Non-chat bodies have no translation into another dialect; sending
+				// one anyway would be a confusing upstream 400.
+				if (endpoint !== "chat" && wire !== clientDialect) {
+					throw notImplemented(`this endpoint needs a channel that speaks the ${clientDialect} dialect, not ${context.channel.type}`)
 				}
 				const upstreamBody = transformRequest({
 					from: clientDialect,
 					to: wire,
 					body,
 					model: context.model.mapped,
+					endpoint,
+					stream,
 				})
 
 				const url = upstreamUrlFor(context.channel, {
@@ -316,7 +378,12 @@ export async function relay(input: RelayInput): Promise<Response> {
 					// Read the body before discarding it: the provider's message is
 					// the only thing that makes an upstream failure diagnosable.
 					const detail = await readCappedText(response).catch(() => "")
-					throw fromUpstream(response.status, sanitizeProviderError(detail, context.key.secret), context.channel._id)
+					throw fromUpstream(
+						response.status,
+						sanitizeProviderError(detail, context.key.secret),
+						context.channel._id,
+						response.headers.get("retry-after"),
+					)
 				}
 
 				return { response, wire, mappedModel: context.model.mapped, secret: context.key.secret }
@@ -329,9 +396,10 @@ export async function relay(input: RelayInput): Promise<Response> {
 		if (!stream) {
 			const text = await readCappedText(response)
 			let parsed: Record<string, unknown>
+			const limits = { flatNumbers: endpoint === "embeddings" || endpoint === "embeddings.batch" }
 			try {
 				// GW-017: strip inherited keys before anything reads the object.
-				parsed = sanitizeParsed(asRecord(JSON.parse(text)))
+				parsed = sanitizeParsed(asRecord(JSON.parse(text)), limits)
 			} catch {
 				await releaseQuota(identity, requestId).catch(() => {})
 				reserved = false
@@ -339,12 +407,17 @@ export async function relay(input: RelayInput): Promise<Response> {
 				throw malformedUpstreamBody()
 			}
 
-			const usage = normalizeUsage(rawUsageOf(wire, parsed), semantic)
+			const usage = withToolCalls(
+				normalizeUsage(rawUsageOf(wire, parsed), semantic),
+				endpoint,
+				toolCallsIn(wire, endpoint, parsed),
+			)
 			const clientBody = transformResponse({
 				from: wire,
 				to: clientDialect,
 				body: parsed,
 				requestedModel: model,
+				limits,
 			})
 
 			await settle({
@@ -358,7 +431,7 @@ export async function relay(input: RelayInput): Promise<Response> {
 			})
 			reserved = false
 
-			return jsonResponse(redactProviderValue(clientBody, secret), { requestId })
+			return jsonResponse(redactProviderValue(clientBody, secret, limits), { requestId })
 		}
 
 		// --- streaming -----------------------------------------------------
@@ -370,14 +443,24 @@ export async function relay(input: RelayInput): Promise<Response> {
 		}
 
 		const responsesStream = isResponsesEndpoint(endpoint) && wire === "openai" && clientDialect === "openai"
+		const native = wire === clientDialect && wire !== "openai"
 		const translator = createStreamTranslator({
 			from: wire,
 			model,
 			id: requestId,
 			suppressUsageFrame: input.usageInjected === true,
 			responses: responsesStream,
+			native,
 		})
-		const framer = createClientFramer(clientDialect, { model, id: requestId, responses: responsesStream })
+		const framer = createClientFramer(clientDialect, {
+			model,
+			id: requestId,
+			responses: responsesStream,
+			native,
+			// An OpenAI channel sends this frame itself; the others have no such
+			// thing, so a client that asked for it is given one here.
+			usageFrame: wire !== "openai" && asRecord(body.stream_options).include_usage === true && input.usageInjected !== true,
+		})
 		const reader = sseEventStream(response.body).getReader()
 		const encoder = new TextEncoder()
 
@@ -386,6 +469,23 @@ export async function relay(input: RelayInput): Promise<Response> {
 		reserved = false
 		let finished = false
 		let cancelled = false
+		let generated = 0
+		const streamedUsage = (): NormalizedUsage => withToolCalls(
+			normalizeUsage(translator.rawUsage?.() ?? translator.usage(), semantic),
+			endpoint,
+			translator.toolCalls?.(),
+		)
+		// OpenAI and Anthropic count output only at the very end, so a client that
+		// hangs up just before it leaves nothing to bill. Estimate what it took.
+		const abandonedUsage = (): NormalizedUsage => {
+			const usage = streamedUsage()
+			if (usage.completionTokens > 0 || generated === 0) return usage
+			return {
+				...usage,
+				promptTokens: usage.promptTokens || promptEstimate,
+				completionTokens: Math.ceil(generated / 4),
+			}
+		}
 
 		const finishStream = async (
 			controller: ReadableStreamDefaultController<Uint8Array>,
@@ -395,7 +495,7 @@ export async function relay(input: RelayInput): Promise<Response> {
 			if (finished) return
 			finished = true
 			void reader.cancel().catch(() => {})
-			const usage = normalizeUsage(translator.usage(), semantic)
+			const usage = status === "aborted" ? abandonedUsage() : streamedUsage()
 			const tail = framer.finish(translator.usage())
 			if (!cancelled && tail !== "") controller.enqueue(encoder.encode(tail))
 			await settle({
@@ -427,6 +527,10 @@ export async function relay(input: RelayInput): Promise<Response> {
 					} catch (error) {
 						if (finished) return
 						const gatewayError = GatewayError.from(error)
+						if (gatewayError.status === 499) {
+							await finishStream(controller, "aborted")
+							return
+						}
 						controller.enqueue(encoder.encode(errorSseChunk(gatewayError, clientDialect)))
 						await finishStream(controller, "error", gatewayError.code)
 						return
@@ -439,6 +543,7 @@ export async function relay(input: RelayInput): Promise<Response> {
 					}
 
 					let payload = ""
+					let failure: GatewayError | null = null
 					try {
 						const event = { ...result.value }
 						try {
@@ -447,6 +552,10 @@ export async function relay(input: RelayInput): Promise<Response> {
 							// [DONE], comments and non-JSON sentinels are not JSON.
 						}
 						for (const chunk of translator.handle(event)) {
+							// Responses API errors are typed events and are forwarded.
+							failure = responsesStream ? null : fromStreamEvent(chunk, outcome.channelId)
+							if (failure) break
+							generated += generatedLength(chunk)
 							payload += framer.chunk(chunk)
 						}
 					} catch (error) {
@@ -456,8 +565,15 @@ export async function relay(input: RelayInput): Promise<Response> {
 						return
 					}
 
+					// A provider that fails halfway says so in the stream. Unless it
+					// is passed on, the client takes a truncated answer as complete.
+					if (failure) payload += errorSseChunk(failure, clientDialect)
 					if (payload !== "") {
 						controller.enqueue(encoder.encode(payload))
+					}
+					if (failure) {
+						await finishStream(controller, "error", failure.code)
+						return
 					}
 					// OpenAI's finish_reason precedes its usage-only frame.
 					// Only [DONE]/EOF terminates that wire format.
@@ -477,7 +593,7 @@ export async function relay(input: RelayInput): Promise<Response> {
 				finished = true
 				void reader.cancel().catch(() => {})
 				await settle({
-					usage: normalizeUsage(translator.usage(), semantic),
+					usage: abandonedUsage(),
 					channelId: outcome.channelId,
 					mappedModel,
 					attempts: outcome.attempts,
@@ -515,6 +631,7 @@ export async function relay(input: RelayInput): Promise<Response> {
 			},
 			{ buffered: input.recordBuffered ?? true },
 		).catch(() => {})
+		await releaseSuccessSlot(identity, requestId)
 		await releaseLease()
 		throw gatewayError
 	}

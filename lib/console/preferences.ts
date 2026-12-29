@@ -78,6 +78,24 @@ export const DEFAULT_PREFERENCES: Preferences = {
 	stitching: "on",
 }
 
+/**
+ * What a visitor gets for everything they have not chosen: the operator's
+ * defaults from Site settings. The boot script leaves them on `window` under
+ * this name, so the preferences page and "Reset appearance" agree with it.
+ */
+export const FALLBACKS_GLOBAL = "__uiDefaults"
+
+/** The chosen values that are allowed; everything else is left out. */
+export function chosenPreferences(input: unknown): Partial<Preferences> {
+	const out: Record<string, string> = {}
+	if (!input || typeof input !== "object") return out
+	for (const [name, options] of Object.entries(PREFERENCE_OPTIONS)) {
+		const value = (input as Record<string, unknown>)[name]
+		if (typeof value === "string" && options.some(([key]) => key === value)) out[name] = value
+	}
+	return out
+}
+
 /** Set for the tab once a device has been measured dropping frames. */
 export const SLOW_KEY = "femboy-ui-slow"
 
@@ -127,6 +145,7 @@ export function preferencesBootScript(defaults: { theme?: string; accent?: strin
 		`try{var p=JSON.parse(localStorage.getItem('${PREFERENCES_KEY}')||'{}')}catch(e){p={}}` +
 		`var a=${json(allowed)},f=${json(fallback)},d=document.documentElement.dataset;` +
 		`for(var k in a){d[k]=p&&a[k].indexOf(p[k])>=0?p[k]:f[k]}` +
-		APPLY_LITE
+		APPLY_LITE +
+		`;globalThis.${FALLBACKS_GLOBAL}=Object.assign({theme:${json(theme)}},f)`
 	)
 }

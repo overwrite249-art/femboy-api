@@ -17,40 +17,45 @@ import { useSyncExternalStore } from "react"
 
 import {
 	DEFAULT_PREFERENCES,
+	FALLBACKS_GLOBAL,
 	PREFERENCE_OPTIONS,
 	PREFERENCES_KEY,
 	SLOW_KEY,
+	chosenPreferences,
 } from "../../lib/console/preferences.ts"
 import type { PreferenceName, Preferences } from "../../lib/console/preferences.ts"
 
 export { DEFAULT_PREFERENCES, PREFERENCE_OPTIONS, PREFERENCES_KEY }
 export type { PreferenceName, Preferences }
 
-function sanitize(input: unknown): Preferences {
-	const out: Preferences = { ...DEFAULT_PREFERENCES }
-	if (!input || typeof input !== "object") return out
-	for (const name of Object.keys(PREFERENCE_OPTIONS) as PreferenceName[]) {
-		const value = (input as Record<string, unknown>)[name]
-		const allowed = PREFERENCE_OPTIONS[name].map(([key]) => key) as readonly string[]
-		if (typeof value === "string" && allowed.includes(value)) {
-			;(out as Record<string, string>)[name] = value
-		}
-	}
-	return out
+/** The operator's defaults, with the built-in ones underneath. */
+export function fallbacks(): Preferences & { theme: "system" | "light" | "dark" } {
+	const given = typeof window === "undefined" ? undefined : (window as unknown as Record<string, { theme?: unknown } | undefined>)[FALLBACKS_GLOBAL]
+	const theme = given?.theme === "light" || given?.theme === "dark" ? given.theme : "system"
+	return { ...DEFAULT_PREFERENCES, ...chosenPreferences(given), theme }
 }
 
+// Only what this person picked is kept, so that a default the operator changes
+// later still reaches everyone who never touched that setting.
+let chosen: Partial<Preferences> = {}
 let current: Preferences = DEFAULT_PREFERENCES
 let loaded = false
 const listeners = new Set<() => void>()
+
+function combine(): void {
+	const { theme: _theme, ...defaults } = fallbacks()
+	current = { ...defaults, ...chosen }
+}
 
 function load(): Preferences {
 	if (loaded || typeof window === "undefined") return current
 	loaded = true
 	try {
-		current = sanitize(JSON.parse(localStorage.getItem(PREFERENCES_KEY) ?? "{}"))
+		chosen = chosenPreferences(JSON.parse(localStorage.getItem(PREFERENCES_KEY) ?? "{}"))
 	} catch {
-		current = { ...DEFAULT_PREFERENCES }
+		chosen = {}
 	}
+	combine()
 	return current
 }
 
@@ -111,10 +116,12 @@ export function measureEffects(): () => void {
 }
 
 export function setPreference<K extends PreferenceName>(name: K, value: Preferences[K]): void {
-	current = sanitize({ ...load(), [name]: value })
+	load()
+	chosen = { ...chosen, ...chosenPreferences({ [name]: value }) }
+	combine()
 	applyPreferences(current)
 	try {
-		localStorage.setItem(PREFERENCES_KEY, JSON.stringify(current))
+		localStorage.setItem(PREFERENCES_KEY, JSON.stringify(chosen))
 	} catch {
 		/* Private mode may block storage; the change still applies to this tab. */
 	}
@@ -122,7 +129,8 @@ export function setPreference<K extends PreferenceName>(name: K, value: Preferen
 }
 
 export function resetPreferences(): void {
-	current = { ...DEFAULT_PREFERENCES }
+	chosen = {}
+	combine()
 	applyPreferences(current)
 	try {
 		localStorage.removeItem(PREFERENCES_KEY)

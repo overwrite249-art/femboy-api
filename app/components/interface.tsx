@@ -8,8 +8,10 @@ import {
 	useId,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react"
-import type { ReactNode } from "react"
+import type { MouseEvent, ReactNode } from "react"
+import { createPortal } from "react-dom"
 import {
 	Check,
 	CircleAlert,
@@ -21,13 +23,14 @@ import {
 	Sun,
 	X,
 } from "lucide-react"
-import { measureEffects } from "./preferences.tsx"
+import { fallbacks, measureEffects } from "./preferences.tsx"
 
 type Theme = "system" | "light" | "dark"
 const ThemeContext = createContext<{
 	theme: Theme
 	setTheme: (theme: Theme) => void
-}>({ theme: "system", setTheme: () => {} })
+	resetTheme: () => void
+}>({ theme: "system", setTheme: () => {}, resetTheme: () => {} })
 type Notify = (message: string, tone?: "ok" | "bad") => void
 type Toast = { id: number; message: string; tone: "ok" | "bad" }
 const ToastContext = createContext<Notify>(() => {})
@@ -51,6 +54,28 @@ type Confirmation = {
 const ConfirmContext = createContext<
 	(options: Confirmation) => Promise<boolean>
 >(async () => false)
+
+/**
+ * Open dialogs, oldest first. Everything outside the newest one is covered by
+ * its backdrop and cannot be clicked, so messages have to be shown inside it.
+ */
+let openDialogs: HTMLDialogElement[] = []
+const dialogListeners = new Set<() => void>()
+function trackDialog(dialog: HTMLDialogElement, open: boolean) {
+	openDialogs = openDialogs.filter((entry) => entry !== dialog)
+	if (open) openDialogs.push(dialog)
+	for (const listener of dialogListeners) listener()
+}
+function useTopDialog(): HTMLDialogElement | null {
+	return useSyncExternalStore(
+		(listener) => {
+			dialogListeners.add(listener)
+			return () => dialogListeners.delete(listener)
+		},
+		() => openDialogs.at(-1) ?? null,
+		() => null,
+	)
+}
 
 export function InterfaceProvider({ children, siteName = "femboy api" }: { children: ReactNode; siteName?: string }) {
 	const [theme, updateTheme] = useState<Theme>("system")
@@ -81,6 +106,16 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 			/* Private mode may block storage. */
 		}
 	}, [])
+	const resetTheme = useCallback(() => {
+		const value = fallbacks().theme
+		updateTheme(value)
+		document.documentElement.dataset.theme = value
+		try {
+			localStorage.removeItem("femboy-ui-theme")
+		} catch {
+			/* Private mode may block storage. */
+		}
+	}, [])
 	const dismiss = useCallback((id: number) => {
 		setToasts((current) => current.filter((toast) => toast.id !== id))
 	}, [])
@@ -100,6 +135,25 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 			}),
 		[],
 	)
+	const topDialog = useTopDialog()
+	const messages = (
+		<div className="toast-region" role="status" aria-live="polite">
+			{toasts.map((toast) => (
+				<div className="toast" data-tone={toast.tone} key={toast.id}>
+					{toast.tone === "bad" ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
+					<span>{toast.message}</span>
+					<button
+						type="button"
+						className="icon-btn"
+						aria-label="Dismiss notification"
+						onClick={() => dismiss(toast.id)}
+					>
+						<X size={16} />
+					</button>
+				</div>
+			))}
+		</div>
+	)
 	function answer(value: boolean) {
 		resolveRef.current?.(value)
 		resolveRef.current = null
@@ -107,26 +161,11 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 	}
 	return (
 		<SiteNameContext.Provider value={siteName}>
-		<ThemeContext.Provider value={{ theme, setTheme }}>
+		<ThemeContext.Provider value={{ theme, setTheme, resetTheme }}>
 			<ToastContext.Provider value={notify}>
 				<ConfirmContext.Provider value={confirm}>
 					{children}
-					<div className="toast-region" role="status" aria-live="polite">
-						{toasts.map((toast) => (
-							<div className="toast" data-tone={toast.tone} key={toast.id}>
-								{toast.tone === "bad" ? <CircleAlert size={18} /> : <CircleCheck size={18} />}
-								<span>{toast.message}</span>
-								<button
-									type="button"
-									className="icon-btn"
-									aria-label="Dismiss notification"
-									onClick={() => dismiss(toast.id)}
-								>
-									<X size={16} />
-								</button>
-							</div>
-						))}
-					</div>
+					{topDialog ? createPortal(messages, topDialog) : messages}
 					<Dialog
 						open={Boolean(confirmation)}
 						title={confirmation?.title ?? "Confirm action"}
@@ -144,7 +183,7 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 							<button
 								className="btn"
 								type="button"
-								autoFocus
+								data-autofocus
 								onClick={() => answer(false)}
 							>
 								Cancel
@@ -169,7 +208,7 @@ export function InterfaceProvider({ children, siteName = "femboy api" }: { child
 }
 /** The chosen theme, plus whether the page is dark right now. */
 export function useTheme() {
-	const { theme, setTheme } = useContext(ThemeContext)
+	const { theme, setTheme, resetTheme } = useContext(ThemeContext)
 	const [systemDark, setSystemDark] = useState(false)
 	useEffect(() => {
 		const query = window.matchMedia("(prefers-color-scheme: dark)")
@@ -178,7 +217,7 @@ export function useTheme() {
 		query.addEventListener("change", update)
 		return () => query.removeEventListener("change", update)
 	}, [])
-	return { theme, setTheme, dark: theme === "dark" || (theme === "system" && systemDark) }
+	return { theme, setTheme, resetTheme, dark: theme === "dark" || (theme === "system" && systemDark) }
 }
 export const useToast = () => useContext(ToastContext)
 export const useConfirm = () => useContext(ConfirmContext)
@@ -276,6 +315,7 @@ export function CopyButton({
 		} catch {
 			notify(
 				"Clipboard access was blocked. Select the text and copy it manually.",
+				"bad",
 			)
 		}
 	}
@@ -293,6 +333,13 @@ export function CopyButton({
 	)
 }
 
+/** On the backdrop, which reports the dialog itself as the target. */
+function isOutside(event: MouseEvent<HTMLDialogElement>): boolean {
+	if (event.target !== event.currentTarget) return false
+	const box = event.currentTarget.getBoundingClientRect()
+	return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom
+}
+
 export function Dialog({
 	open,
 	title,
@@ -307,13 +354,35 @@ export function Dialog({
 	className?: string
 }) {
 	const ref = useRef<HTMLDialogElement>(null)
+	const pressedOutside = useRef(false)
+	const opener = useRef<Element | null>(null)
 	const titleId = useId()
 	useEffect(() => {
 		const dialog = ref.current
 		if (!dialog) return
-		if (open && !dialog.open) dialog.showModal()
-		if (!open && dialog.open) dialog.close()
+		if (open && !dialog.open) {
+			opener.current = document.activeElement
+			dialog.showModal()
+			// autoFocus runs before the dialog is shown, when nothing in it can
+			// take focus yet, so the field is named here instead.
+			dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus()
+			trackDialog(dialog, true)
+		}
+		if (!open && dialog.open) {
+			dialog.close()
+			trackDialog(dialog, false)
+		}
 	}, [open])
+	useEffect(() => {
+		const dialog = ref.current
+		return () => {
+			if (!dialog || dialog.isConnected) return
+			trackDialog(dialog, false)
+			// Closing gives focus back to where it was; being taken off the page
+			// while open does not, and the keyboard started again from the top.
+			if (document.activeElement === document.body && opener.current instanceof HTMLElement) opener.current.focus()
+		}
+	}, [])
 	return (
 		<dialog
 			ref={ref}
@@ -323,17 +392,13 @@ export function Dialog({
 				event.preventDefault()
 				onClose()
 			}}
+			// Selecting text and letting go past the edge ends in a click on the
+			// dialog too. It only counts as "outside" if it also began there.
+			onPointerDown={(event) => {
+				pressedOutside.current = isOutside(event)
+			}}
 			onClick={(event) => {
-				if (event.target === event.currentTarget) {
-					const box = event.currentTarget.getBoundingClientRect()
-					if (
-						event.clientX < box.left ||
-						event.clientX > box.right ||
-						event.clientY < box.top ||
-						event.clientY > box.bottom
-					)
-						onClose()
-				}
+				if (pressedOutside.current && isOutside(event)) onClose()
 			}}
 		>
 			<div className="dialog-head">

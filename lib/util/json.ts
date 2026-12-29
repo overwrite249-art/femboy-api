@@ -15,6 +15,12 @@ export type JsonParseOptions = {
 	maxBytes?: number
 	maxDepth?: number
 	maxNodes?: number
+	/**
+	 * Count a list that holds nothing but numbers as a single node. For
+	 * embeddings, where a normal reply has more numbers than the node limit
+	 * allows. Such a list adds no depth and its size is bounded in bytes.
+	 */
+	flatNumbers?: boolean
 }
 
 export class JsonLimitError extends Error {
@@ -42,8 +48,8 @@ export function safeJsonParse<T = unknown>(text: string, options: JsonParseOptio
 }
 
 /** Strips forbidden keys from an already-parsed value (defence in depth). */
-export function sanitizeParsed<T>(value: T): T {
-	assertJsonLimits(value)
+export function sanitizeParsed<T>(value: T, options: JsonParseOptions = {}): T {
+	assertJsonLimits(value, options)
 	return cloneSanitized(value)
 }
 
@@ -80,6 +86,7 @@ export function assertJsonLimits(value: unknown, options: JsonParseOptions = {})
 			throw new JsonLimitError("depth", `payload nests deeper than ${maxDepth} levels`)
 		}
 		const current = entry.value
+		if (options.flatNumbers && Array.isArray(current) && current.every((item) => typeof item === "number")) continue
 		const children = Array.isArray(current) ? current
 			: current && typeof current === "object" ? Object.values(current) : []
 		// Reject wide trees before allocating a work item for every child.

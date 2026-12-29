@@ -91,6 +91,18 @@ function toGeminiParts(content: unknown): Array<Record<string, unknown>> {
 					? { inlineData: { mimeType: dataUrl[1], data: dataUrl[2] } }
 					: { fileData: { mimeType: "image/*", fileUri: url } },
 			)
+			continue
+		}
+		if (type === "input_audio") {
+			const { data, format } = asRecord(part.input_audio)
+			if (asString(data) !== "") {
+				parts.push({ inlineData: { mimeType: `audio/${asString(format) || "wav"}`, data } })
+			}
+			continue
+		}
+		if (type === "file") {
+			const inline = /^data:([^;,]+);base64,(.*)$/s.exec(asString(asRecord(part.file).file_data))
+			if (inline) parts.push({ inlineData: { mimeType: inline[1], data: inline[2] } })
 		}
 	}
 	return parts
@@ -117,6 +129,11 @@ function fromGeminiParts(parts: unknown): {
 					name: asString(call.name),
 					arguments: JSON.stringify(call.args ?? {}),
 				},
+				// Where Google's own OpenAI-compatible endpoint puts it, so that
+				// clients which send it back there do so here as well.
+				...(asString(part.thoughtSignature) === "" ? {} : {
+					extra_content: { google: { thought_signature: part.thoughtSignature } },
+				}),
 			})
 			continue
 		}
@@ -141,46 +158,69 @@ function parseArguments(value: unknown): Record<string, unknown> {
 	}
 }
 
-/**
- * Strips the JSON Schema keywords Gemini rejects.
- *
- * Gemini accepts a narrow subset of OpenAPI schema. Forwarding a full JSON
- * Schema produces a 400 that looks like a gateway fault, so unsupported
- * keywords are dropped here. The walk is depth-bounded because a schema is
- * user input and a self-referential one would otherwise recurse forever
- * (GW-022).
- */
-export function toGeminiSchema(schema: unknown, depth = 0): Record<string, unknown> {
-	if (depth > config.maxJsonDepth || !isPlainObject(schema)) return { type: "object" }
+/** How many nodes a converted schema may have once its references are inlined. */
+const MAX_SCHEMA_NODES = 5_000
 
-	const allowed = new Set([
-		"type",
-		"format",
-		"description",
-		"nullable",
-		"enum",
-		"items",
-		"properties",
-		"required",
-	])
-	const out: Record<string, unknown> = {}
-	for (const [key, value] of Object.entries(schema)) {
-		if (!allowed.has(key)) continue
-		if (key === "properties" && isPlainObject(value)) {
-			const properties: Record<string, unknown> = {}
-			for (const [name, child] of Object.entries(value)) {
-				properties[name] = toGeminiSchema(child, depth + 1)
-			}
-			out.properties = properties
-			continue
-		}
-		if (key === "items") {
-			out.items = toGeminiSchema(value, depth + 1)
-			continue
-		}
-		out[key] = value
+type SchemaContext = { defs: Record<string, unknown>; open: Set<string>; nodes: number }
+
+/**
+ * Converts JSON Schema into the subset Gemini accepts.
+ *
+ * Gemini takes a narrow subset of OpenAPI schema. Forwarding a full JSON
+ * Schema produces a 400 that looks like a gateway fault, so unsupported
+ * keywords are dropped here. What it can express differently is rewritten:
+ * a null alternative becomes `nullable`, a constant a one-value enum, and a
+ * reference is replaced by what it refers to. Dropping those instead would
+ * leave a parameter without a type, which Gemini then fills with an object.
+ *
+ * The walk is bounded in depth and in size because a schema is user input: a
+ * self-referential one would otherwise recurse forever, and a small one whose
+ * references fan out would grow without limit (GW-022).
+ */
+export function toGeminiSchema(schema: unknown, depth = 0, context?: SchemaContext): Record<string, unknown> {
+	if (depth > config.maxJsonDepth || !isPlainObject(schema)) return { type: "object" }
+	const root = context ?? { defs: { ...asRecord(schema.definitions), ...asRecord(schema.$defs) }, open: new Set(), nodes: 0 }
+	if (++root.nodes > MAX_SCHEMA_NODES) return { type: "object" }
+
+	const reference = /^#\/(?:\$defs|definitions)\/([^/]+)$/.exec(asString(schema.$ref))?.[1]
+	if (reference !== undefined) {
+		if (root.open.has(reference)) return { type: "object" }
+		root.open.add(reference)
+		const { $ref: _ref, ...beside } = schema
+		const out = toGeminiSchema({ ...asRecord(root.defs[reference]), ...beside }, depth + 1, root)
+		root.open.delete(reference)
+		return out
 	}
-	if (out.type === undefined) out.type = "object"
+
+	const out: Record<string, unknown> = {}
+	for (const key of ["type", "format", "description", "nullable", "required"]) {
+		if (schema[key] !== undefined) out[key] = schema[key]
+	}
+	if (isPlainObject(schema.properties)) {
+		out.properties = Object.fromEntries(Object.entries(schema.properties)
+			.map(([name, child]) => [name, toGeminiSchema(child, depth + 1, root)]))
+	}
+	if (schema.items !== undefined) out.items = toGeminiSchema(schema.items, depth + 1, root)
+
+	// The enum is a list of strings; anything else in it fails the request.
+	const values = schema.const !== undefined ? [schema.const] : asArray(schema.enum)
+	const strings = values.filter((value) => typeof value === "string")
+	if (strings.length > 0) out.enum = strings
+	if (values.includes(null)) out.nullable = true
+
+	const types = asArray(schema.type)
+	const alternatives = types.length > 0
+		? types.map((type) => ({ type }))
+		: asArray(schema.anyOf ?? schema.oneOf ?? schema.allOf)
+	if (alternatives.length > 0) {
+		delete out.type
+		const real = alternatives.filter((option) => asRecord(option).type !== "null")
+		if (real.length < alternatives.length) out.nullable = true
+		if (real.length === 1) return { ...toGeminiSchema(real[0], depth + 1, root), ...out }
+		if (real.length > 1) return { ...out, anyOf: real.map((option) => toGeminiSchema(option, depth + 1, root)) }
+	}
+
+	if (out.type === undefined) out.type = strings.length > 0 ? "string" : "object"
 	return out
 }
 
@@ -188,6 +228,36 @@ function safetySettings(): Array<Record<string, unknown>> | undefined {
 	if (!config.geminiSafetyOff) return undefined
 	return HARM_CATEGORIES.map((category) => ({ category, threshold: "BLOCK_NONE" }))
 }
+
+/**
+ * A Gemini request for a Gemini channel: forwarded as sent. Only the model
+ * names that must agree with the path change, and the operator's safety
+ * override still applies.
+ */
+export function geminiNativeRequest(body: unknown, model: string, generate = true): Record<string, unknown> {
+	const named = (value: unknown): Record<string, unknown> => {
+		const record = asRecord(value)
+		return asString(record.model) === "" ? { ...record } : { ...record, model: `models/${model}` }
+	}
+	const out = named(body)
+	if (isPlainObject(out.generateContentRequest)) out.generateContentRequest = named(out.generateContentRequest)
+	if (Array.isArray(out.requests)) out.requests = out.requests.map(named)
+	const safety = generate ? safetySettings() : undefined
+	if (safety) {
+		delete out.safety_settings
+		out.safetySettings = safety
+	}
+	return out
+}
+
+/**
+ * From Gemini 3 on, the first function call of a turn has to carry the
+ * signature it was issued with, or the request is refused. Many clients drop
+ * the field, and a call made by another provider never had one; this is the
+ * value Google documents for both cases.
+ */
+const NEEDS_SIGNATURE = /gemini-(?:[3-9]|\d\d)/i
+const NO_SIGNATURE = "skip_thought_signature_validator"
 
 /** OpenAI chat request -> Gemini generateContent request. */
 export function openaiToGeminiRequest(body: unknown): Record<string, unknown> {
@@ -227,13 +297,16 @@ export function openaiToGeminiRequest(body: unknown): Record<string, unknown> {
 
 		const parts = toGeminiParts(message.content)
 		if (role === "assistant") {
-			for (const rawCall of asArray(message.tool_calls)) {
+			for (const [position, rawCall] of asArray(message.tool_calls).entries()) {
 				const call = asRecord(rawCall)
 				const fn = asRecord(call.function)
 				const fnName = asString(fn.name)
 				if (asString(call.id) !== "") callNames.set(asString(call.id), fnName)
+				const signature = asString(asRecord(asRecord(call.extra_content).google).thought_signature) ||
+					(position === 0 && NEEDS_SIGNATURE.test(asString(input.model)) ? NO_SIGNATURE : "")
 				parts.push({
 					functionCall: { name: fnName, args: parseArguments(fn.arguments) },
+					...(signature === "" ? {} : { thoughtSignature: signature }),
 				})
 			}
 		}
@@ -241,17 +314,20 @@ export function openaiToGeminiRequest(body: unknown): Record<string, unknown> {
 	}
 
 	const generationConfig: Record<string, unknown> = {}
-	if (input.temperature !== undefined) generationConfig.temperature = asNumber(input.temperature)
-	if (input.top_p !== undefined) generationConfig.topP = asNumber(input.top_p)
+	// OpenAI documents null as "use the default", which zero is not.
+	if (typeof input.temperature === "number") generationConfig.temperature = input.temperature
+	if (typeof input.top_p === "number") generationConfig.topP = input.top_p
 	const maxTokens = asNumber(input.max_tokens) || asNumber(input.max_completion_tokens)
 	if (maxTokens > 0) generationConfig.maxOutputTokens = maxTokens
 	if (input.stop !== undefined) {
 		generationConfig.stopSequences =
 			typeof input.stop === "string" ? [input.stop] : asArray(input.stop)
 	}
-	const responseFormat = asString(asRecord(input.response_format).type)
-	if (responseFormat === "json_object" || responseFormat === "json_schema") {
+	const responseFormat = asRecord(input.response_format)
+	if (responseFormat.type === "json_object" || responseFormat.type === "json_schema") {
 		generationConfig.responseMimeType = "application/json"
+		const schema = asRecord(responseFormat.json_schema).schema
+		if (isPlainObject(schema)) generationConfig.responseSchema = toGeminiSchema(schema)
 	}
 
 	const out: Record<string, unknown> = { contents }
@@ -392,16 +468,27 @@ export function geminiToOpenaiResponse(body: unknown, requestedModel?: string): 
 	}
 }
 
-/** Gemini inline/file image parts as OpenAI image_url parts. */
-function imagePartsFromGemini(parts: unknown): Array<Record<string, unknown>> {
+/** Gemini text, image, audio and PDF parts as OpenAI parts, in order. */
+function userPartsFromGemini(parts: unknown): Array<Record<string, unknown>> {
 	const out: Array<Record<string, unknown>> = []
 	for (const raw of asArray(parts)) {
 		const part = asRecord(raw)
+		if (asString(part.text) !== "" && part.thought !== true) out.push({ type: "text", text: asString(part.text) })
 		const inline = asRecord(part.inlineData ?? part.inline_data)
 		const mimeType = asString(inline.mimeType ?? inline.mime_type)
 		const data = asString(inline.data)
 		if (mimeType.startsWith("image/") && data) {
 			out.push({ type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } })
+			continue
+		}
+		// The two formats OpenAI takes; anything else it would refuse.
+		const audio = /^audio\/(wav|mp3|mpeg)$/.exec(mimeType)?.[1]
+		if (audio && data) {
+			out.push({ type: "input_audio", input_audio: { data, format: audio === "wav" ? "wav" : "mp3" } })
+			continue
+		}
+		if (mimeType === "application/pdf" && data) {
+			out.push({ type: "file", file: { filename: "document.pdf", file_data: `data:application/pdf;base64,${data}` } })
 			continue
 		}
 		const file = asRecord(part.fileData ?? part.file_data)
@@ -413,12 +500,44 @@ function imagePartsFromGemini(parts: unknown): Array<Record<string, unknown>> {
 	return out
 }
 
+/**
+ * A field under its camelCase name or, failing that, its snake_case one. The
+ * API takes both, and Google's own curl examples use the second.
+ */
+function field(record: Record<string, unknown>, name: string): unknown {
+	return record[name] ?? record[name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)]
+}
+
+/** Schema keywords Gemini writes as strings because they are 64-bit there. */
+const COUNTS = new Set(["minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"])
+
+/**
+ * Gemini schema -> JSON Schema. The two differ in the spelling of the types,
+ * which JSON Schema has in lower case, and in `nullable`.
+ */
+function fromGeminiSchema(schema: unknown, depth = 0): Record<string, unknown> {
+	if (depth > config.maxJsonDepth || !isPlainObject(schema)) return { type: "object" }
+	const out: Record<string, unknown> = {}
+	for (const [key, value] of Object.entries(schema)) {
+		if (key === "nullable" || key === "propertyOrdering" || key === "example") continue
+		if (key === "type") out.type = asString(value).toLowerCase()
+		else if (key === "items") out.items = fromGeminiSchema(value, depth + 1)
+		else if (key === "anyOf") out.anyOf = asArray(value).map((option) => fromGeminiSchema(option, depth + 1))
+		else if (key === "properties") {
+			out.properties = Object.fromEntries(Object.entries(asRecord(value))
+				.map(([name, child]) => [name, fromGeminiSchema(child, depth + 1)]))
+		} else out[key] = COUNTS.has(key) ? Number(value) : value
+	}
+	if (schema.nullable === true && typeof out.type === "string") out.type = [out.type, "null"]
+	return out
+}
+
 /** Gemini generateContent request -> OpenAI chat request. */
 export function geminiToOpenaiRequest(body: unknown, model: string): Record<string, unknown> {
 	const input = sanitizeParsed(asRecord(body))
 	const messages: Array<Record<string, unknown>> = []
 
-	const systemText = asArray(asRecord(input.systemInstruction).parts)
+	const systemText = asArray(asRecord(field(input, "systemInstruction")).parts)
 		.map((part) => asString(asRecord(part).text))
 		.filter((text) => text !== "")
 		.join("\n")
@@ -463,43 +582,66 @@ export function geminiToOpenaiRequest(body: unknown, model: string): Record<stri
 			pendingIds.set(fnName, queue)
 		}
 		// Inline images used to be dropped, so a vision request reached an
-		// OpenAI channel as text only.
-		const images = role === "user" ? imagePartsFromGemini(content.parts) : []
-		if (text === "" && toolCalls.length === 0 && images.length === 0) continue
+		// OpenAI channel as text only. They keep their place in the text.
+		const parts = role === "user" ? userPartsFromGemini(content.parts) : []
+		const plain = parts.every((part) => part.type === "text")
+		if (text === "" && toolCalls.length === 0 && plain) continue
 		const message: Record<string, unknown> = {
 			role,
-			content: images.length > 0
-				? [...(text !== "" ? [{ type: "text", text }] : []), ...images]
-				: text === "" ? null : text,
+			content: plain ? (text === "" ? null : text) : parts,
 		}
 		if (toolCalls.length > 0) message.tool_calls = toolCalls
 		messages.push(message)
 	}
 
-	const generation = asRecord(input.generationConfig)
+	const generation = asRecord(field(input, "generationConfig"))
 	const out: Record<string, unknown> = { model, messages }
-	if (generation.temperature !== undefined) out.temperature = asNumber(generation.temperature)
-	if (generation.topP !== undefined) out.top_p = asNumber(generation.topP)
-	if (generation.maxOutputTokens !== undefined) {
-		out.max_tokens = asNumber(generation.maxOutputTokens)
+	const topP = field(generation, "topP")
+	const maxOutputTokens = field(generation, "maxOutputTokens")
+	const stopSequences = field(generation, "stopSequences")
+	if (typeof generation.temperature === "number") out.temperature = generation.temperature
+	if (typeof topP === "number") out.top_p = topP
+	if (typeof maxOutputTokens === "number") out.max_tokens = maxOutputTokens
+	if (stopSequences !== undefined) out.stop = asArray(stopSequences)
+
+	if (field(generation, "responseMimeType") === "application/json") {
+		const jsonSchema = field(generation, "responseJsonSchema")
+		const ownSchema = field(generation, "responseSchema")
+		const schema = isPlainObject(jsonSchema) ? jsonSchema : isPlainObject(ownSchema) ? fromGeminiSchema(ownSchema) : null
+		if (schema) out.response_format = { type: "json_schema", json_schema: { name: "response", schema } }
+		// OpenAI refuses this mode unless the prompt itself mentions JSON.
+		else if (/json/i.test(JSON.stringify(messages))) out.response_format = { type: "json_object" }
 	}
-	if (generation.stopSequences !== undefined) out.stop = asArray(generation.stopSequences)
 
 	const declarations = asArray(input.tools).flatMap((tool) =>
-		asArray(asRecord(tool).functionDeclarations),
+		asArray(field(asRecord(tool), "functionDeclarations")),
 	)
 	if (declarations.length > 0) {
 		out.tools = declarations.map((rawFn) => {
 			const fn = asRecord(rawFn)
+			const jsonSchema = field(fn, "parametersJsonSchema")
 			return {
 				type: "function",
 				function: {
 					name: asString(fn.name),
 					description: asString(fn.description),
-					parameters: isPlainObject(fn.parameters) ? fn.parameters : { type: "object" },
+					parameters: isPlainObject(jsonSchema)
+						? jsonSchema
+						: isPlainObject(fn.parameters) ? fromGeminiSchema(fn.parameters) : { type: "object" },
 				},
 			}
 		})
+
+		const calling = asRecord(field(asRecord(field(input, "toolConfig")), "functionCallingConfig"))
+		const allowed = asArray(field(calling, "allowedFunctionNames"))
+		const mode = asString(calling.mode).toUpperCase()
+		if (mode === "NONE") out.tool_choice = "none"
+		if (mode === "AUTO") out.tool_choice = "auto"
+		if (mode === "ANY") {
+			out.tool_choice = allowed.length === 1
+				? { type: "function", function: { name: asString(allowed[0]) } }
+				: "required"
+		}
 	}
 
 	return out
@@ -546,9 +688,21 @@ export function openaiToGeminiResponse(body: unknown, requestedModel?: string): 
 	}
 }
 
+/**
+ * The Google searches behind a grounded reply, which are priced per query and
+ * absent from usageMetadata. Google does not charge for empty queries.
+ */
+export function searchQueriesFromGemini(body: Record<string, unknown>): string[] {
+	return asArray(body.candidates)
+		.flatMap((candidate) => asArray(asRecord(asRecord(candidate).groundingMetadata).webSearchQueries))
+		.filter((query): query is string => typeof query === "string" && query !== "")
+}
+
 export type GeminiStreamTranslator = {
 	handle: (event: SseEvent) => Array<Record<string, unknown>>
 	usage: () => Record<string, unknown>
+	/** Calls of tools the provider ran itself, which are priced separately. */
+	toolCalls: () => Record<string, number>
 	done: () => boolean
 }
 
@@ -570,6 +724,7 @@ export function createGeminiStreamTranslator(options: {
 	let sawToolCall = false
 	let finished = false
 	let usageMetadata: Record<string, unknown> = {}
+	const queries = new Set<string>()
 
 	function chunk(delta: Record<string, unknown>, finishReason: string | null = null) {
 		return {
@@ -589,6 +744,11 @@ export function createGeminiStreamTranslator(options: {
 			if (payload.usageMetadata !== undefined) {
 				usageMetadata = asRecord(payload.usageMetadata)
 			}
+			if (payload.error !== undefined) {
+				finished = true
+				return [{ error: payload.error }]
+			}
+			for (const query of searchQueriesFromGemini(payload)) queries.add(query)
 
 			const out: Array<Record<string, unknown>> = []
 			if (!sentRole) {
@@ -609,7 +769,10 @@ export function createGeminiStreamTranslator(options: {
 
 			if (toolCalls.length > 0) sawToolCall = true
 			// The call and the finish reason often arrive in different frames.
-			const reason = finishReasonFromGemini(candidate.finishReason, sawToolCall)
+			// A refused prompt has no candidate to carry one at all.
+			const blocked = asArray(payload.candidates).length === 0 &&
+				asString(asRecord(payload.promptFeedback).blockReason) !== ""
+			const reason = blocked ? "content_filter" : finishReasonFromGemini(candidate.finishReason, sawToolCall)
 			if (reason) {
 				finished = true
 				out.push(chunk({}, reason))
@@ -621,8 +784,32 @@ export function createGeminiStreamTranslator(options: {
 			return usageFromGemini(usageMetadata)
 		},
 
+		toolCalls: () => ({ ...(queries.size > 0 ? { google_search: queries.size } : {}) }),
+
 		done(): boolean {
 			return finished
 		},
+	}
+}
+
+/**
+ * Gemini event stream for a Gemini client: every frame is forwarded, with only
+ * the model name corrected. The stream has no terminal marker of its own, so
+ * it ends when the upstream closes it.
+ */
+export function createGeminiNativeStreamTranslator(options: { model: string }): GeminiStreamTranslator {
+	const meter = createGeminiStreamTranslator(options)
+
+	return {
+		handle(event: SseEvent): Array<Record<string, unknown>> {
+			meter.handle(event)
+			const payload = parseSseData(event.data)
+			if (!isPlainObject(payload)) return []
+			if (payload.modelVersion !== undefined) payload.modelVersion = options.model
+			return [payload]
+		},
+		usage: meter.usage,
+		toolCalls: meter.toolCalls,
+		done: () => false,
 	}
 }

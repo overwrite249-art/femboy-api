@@ -43,6 +43,7 @@ export function finishReasonFromAnthropic(stopReason: unknown): string | null {
 		case "stop_sequence":
 			return "stop"
 		case "max_tokens":
+		case "model_context_window_exceeded":
 			return "length"
 		case "tool_use":
 			return "tool_calls"
@@ -103,7 +104,19 @@ function toAnthropicBlocks(content: unknown): Array<Record<string, unknown>> {
 			)
 			continue
 		}
-		if (type === "input_audio" || type === "file") {
+		if (type === "file") {
+			const file = asRecord(part.file)
+			const pdf = /^data:application\/pdf;base64,(.*)$/s.exec(asString(file.file_data))
+			if (pdf) {
+				blocks.push({
+					type: "document",
+					source: { type: "base64", media_type: "application/pdf", data: pdf[1] },
+					...(asString(file.filename) === "" ? {} : { title: file.filename }),
+				})
+			}
+			continue
+		}
+		if (type === "input_audio") {
 			// Anthropic has no equivalent; forwarding it as text would inject
 			// base64 into the prompt.
 			continue
@@ -241,11 +254,20 @@ export function openaiToAnthropicRequest(body: unknown): Record<string, unknown>
 		messages,
 	}
 	if (systemBlocks.length > 0) out.system = systemBlocks
-	if (input.temperature !== undefined) out.temperature = asNumber(input.temperature)
-	if (input.top_p !== undefined) out.top_p = asNumber(input.top_p)
+	// OpenAI documents null as "use the default", which zero is not. Its scale
+	// runs to 2, while Anthropic refuses anything above 1.
+	if (typeof input.temperature === "number") out.temperature = Math.min(1, input.temperature)
+	if (typeof input.top_p === "number") out.top_p = input.top_p
 	if (input.stream !== undefined) out.stream = input.stream === true
 	if (input.stop !== undefined) {
 		out.stop_sequences = typeof input.stop === "string" ? [input.stop] : asArray(input.stop)
+	}
+
+	// Only a strict schema is sure to be one Anthropic accepts: both require
+	// additionalProperties: false. A loose one could turn an answer into a 400.
+	const format = asRecord(asRecord(input.response_format).json_schema)
+	if (format.strict === true && isPlainObject(format.schema)) {
+		out.output_config = { format: { type: "json_schema", schema: format.schema } }
 	}
 
 	const tools = asArray(input.tools)
@@ -255,13 +277,18 @@ export function openaiToAnthropicRequest(body: unknown): Record<string, unknown>
 			return {
 				name: asString(fn.name),
 				description: asString(fn.description),
+				// OpenAI accepts parameters: {} for a tool that takes none;
+				// Anthropic requires the type to be spelled out.
 				input_schema: isPlainObject(fn.parameters)
-					? fn.parameters
+					? { type: "object", ...fn.parameters }
 					: { type: "object", properties: {} },
 			}
 		})
 	}
-	const choice = toolChoiceToAnthropic(input.tool_choice)
+	let choice = toolChoiceToAnthropic(input.tool_choice)
+	if (input.parallel_tool_calls === false && tools.length > 0 && choice?.type !== "none") {
+		choice = { ...(choice ?? { type: "auto" }), disable_parallel_tool_use: true }
+	}
 	if (choice) out.tool_choice = choice
 
 	return out
@@ -277,11 +304,22 @@ function textOf(content: unknown): string {
 		.join("")
 }
 
-/** Anthropic image blocks as OpenAI image_url parts; other blocks are dropped. */
-function imagePartsFromAnthropic(content: unknown): Array<Record<string, unknown>> {
+/** Anthropic text, image and document blocks as OpenAI parts, in order. */
+function userPartsFromAnthropic(content: unknown): Array<Record<string, unknown>> {
 	const parts: Array<Record<string, unknown>> = []
 	for (const raw of asArray(content)) {
 		const block = asRecord(raw)
+		if (asString(block.type) === "text" && asString(block.text) !== "") {
+			parts.push({ type: "text", text: asString(block.text) })
+		}
+		if (asString(block.type) === "document") {
+			const { type, media_type, data } = asRecord(block.source)
+			if (type === "text") parts.push({ type: "text", text: asString(data) })
+			if (type === "base64" && media_type === "application/pdf") {
+				const filename = asString(block.title) || "document.pdf"
+				parts.push({ type: "file", file: { filename, file_data: `data:application/pdf;base64,${asString(data)}` } })
+			}
+		}
 		if (asString(block.type) !== "image") continue
 		const source = asRecord(block.source)
 		const kind = asString(source.type)
@@ -344,6 +382,20 @@ export function usageFromAnthropic(raw: unknown): Record<string, unknown> {
 			cache_creation_tokens: cacheWrite,
 		},
 	}
+}
+
+/**
+ * Anthropic's own usage record, as metering should see it.
+ *
+ * It carries the split between 5-minute and 1-hour cache writes, which have
+ * different prices and no place in OpenAI's shape. The output breakdown is
+ * left out: OpenAI's Responses API has a field of that name, and metering
+ * takes it to mean that input_tokens already includes the cached ones.
+ */
+export function anthropicUsageRecord(raw: unknown): Record<string, unknown> {
+	const usage = { ...asRecord(raw) }
+	delete usage.output_tokens_details
+	return usage
 }
 
 /** Anthropic messages response -> OpenAI chat completion. */
@@ -416,16 +468,25 @@ export function anthropicToOpenaiRequest(body: unknown): Record<string, unknown>
 		}
 
 		const { text, toolCalls, reasoning } = fromAnthropicBlocks(message.content)
-		const images = role === "user" ? imagePartsFromAnthropic(message.content) : []
-		if (text === "" && toolCalls.length === 0 && reasoning === "" && images.length === 0) continue
-
 		// Images used to be dropped silently, so a vision request reached an
-		// OpenAI channel as text only. Keep them as image_url parts.
+		// OpenAI channel as text only. Keep them as image_url parts, where they
+		// stood: "before: <image> after: <image>" means nothing out of order.
+		// A tool message can hold only text, so what a tool returned as a picture
+		// is shown right after it instead.
+		const parts = role === "user"
+			? [
+				...toolResults.flatMap((block) => userPartsFromAnthropic(asRecord(block).content).filter((part) => part.type !== "text")),
+				...userPartsFromAnthropic(message.content),
+			]
+			: []
+		// Text documents are parts of their own, not something the user typed.
+		const plain = parts.length === 0 ||
+			(parts.every((part) => part.type === "text") && parts.map((part) => part.text).join("") === text)
+		if (text === "" && toolCalls.length === 0 && reasoning === "" && plain) continue
+
 		const converted: Record<string, unknown> = {
 			role,
-			content: images.length > 0
-				? [...(text !== "" ? [{ type: "text", text }] : []), ...images]
-				: text,
+			content: plain ? text : parts,
 		}
 		if (toolCalls.length > 0) {
 			converted.tool_calls = toolCalls
@@ -439,8 +500,8 @@ export function anthropicToOpenaiRequest(body: unknown): Record<string, unknown>
 		messages,
 		max_tokens: asNumber(input.max_tokens) || DEFAULT_MAX_TOKENS,
 	}
-	if (input.temperature !== undefined) out.temperature = asNumber(input.temperature)
-	if (input.top_p !== undefined) out.top_p = asNumber(input.top_p)
+	if (typeof input.temperature === "number") out.temperature = input.temperature
+	if (typeof input.top_p === "number") out.top_p = input.top_p
 	if (input.stream !== undefined) out.stream = input.stream === true
 	if (input.stop_sequences !== undefined) out.stop = asArray(input.stop_sequences)
 
@@ -462,6 +523,9 @@ export function anthropicToOpenaiRequest(body: unknown): Record<string, unknown>
 	}
 	const choice = toolChoiceToOpenai(input.tool_choice)
 	if (choice !== undefined) out.tool_choice = choice
+	if (tools.length > 0 && asRecord(input.tool_choice).disable_parallel_tool_use === true) {
+		out.parallel_tool_calls = false
+	}
 
 	return out
 }
@@ -511,6 +575,8 @@ export type StreamTranslator = {
 	handle: (event: SseEvent) => Array<Record<string, unknown>>
 	/** Usage accumulated so far, in OpenAI shape. */
 	usage: () => Record<string, unknown>
+	/** The provider's own record, where OpenAI's shape loses a price distinction. */
+	rawUsage?: () => Record<string, unknown>
 	done: () => boolean
 }
 
@@ -529,12 +595,15 @@ export function createAnthropicStreamTranslator(options: {
 	const id = options.id ?? newCompletionId()
 	const created = nowSeconds()
 	const toolIndexByBlock = new Map<number, number>()
+	/** Tool blocks that have streamed no arguments yet, with their opening input. */
+	const unargued = new Map<number, unknown>()
 	let toolCount = 0
 	let finished = false
 	let promptTokens = 0
 	let cachedTokens = 0
 	let cacheWriteTokens = 0
 	let completionTokens = 0
+	let raw: Record<string, unknown> = {}
 
 	function chunk(delta: Record<string, unknown>, finishReason: string | null = null) {
 		return {
@@ -557,6 +626,7 @@ export function createAnthropicStreamTranslator(options: {
 					promptTokens = asNumber(usage.input_tokens)
 					cachedTokens = asNumber(usage.cache_read_input_tokens)
 					cacheWriteTokens = asNumber(usage.cache_creation_input_tokens)
+					raw = { ...anthropicUsageRecord(usage), output_tokens: 0 }
 					return [chunk({ role: "assistant", content: "" })]
 				}
 
@@ -566,6 +636,7 @@ export function createAnthropicStreamTranslator(options: {
 					if (asString(block.type) !== "tool_use") return []
 					const toolIndex = toolCount++
 					toolIndexByBlock.set(index, toolIndex)
+					unargued.set(index, block.input)
 					return [
 						chunk({
 							tool_calls: [
@@ -594,6 +665,7 @@ export function createAnthropicStreamTranslator(options: {
 						case "input_json_delta": {
 							const toolIndex = toolIndexByBlock.get(asNumber(payload.index))
 							if (toolIndex === undefined) return []
+							if (asString(delta.partial_json) !== "") unargued.delete(asNumber(payload.index))
 							return [
 								chunk({
 									tool_calls: [
@@ -610,6 +682,16 @@ export function createAnthropicStreamTranslator(options: {
 					}
 				}
 
+				case "content_block_stop": {
+					// A tool without parameters streams no arguments at all, but an
+					// OpenAI client parses them as JSON and "" does not parse.
+					const index = asNumber(payload.index)
+					if (!unargued.has(index)) return []
+					const input = JSON.stringify(unargued.get(index) ?? {})
+					unargued.delete(index)
+					return [chunk({ tool_calls: [{ index: toolIndexByBlock.get(index), function: { arguments: input } }] })]
+				}
+
 				case "message_delta": {
 					const usage = asRecord(payload.usage)
 					if (usage.output_tokens !== undefined) {
@@ -623,6 +705,9 @@ export function createAnthropicStreamTranslator(options: {
 					}
 					if (usage.cache_creation_input_tokens !== undefined) {
 						cacheWriteTokens = asNumber(usage.cache_creation_input_tokens)
+					}
+					for (const [key, value] of Object.entries(anthropicUsageRecord(usage))) {
+						if (value !== null) raw[key] = value
 					}
 					const reason = finishReasonFromAnthropic(asRecord(payload.delta).stop_reason)
 					if (!reason) return []
@@ -653,7 +738,7 @@ export function createAnthropicStreamTranslator(options: {
 				}
 
 				default:
-					// ping, content_block_stop and anything Anthropic adds later.
+					// ping and anything Anthropic adds later.
 					return []
 			}
 		},
@@ -671,8 +756,38 @@ export function createAnthropicStreamTranslator(options: {
 			}
 		},
 
+		rawUsage: () => raw,
+
 		done(): boolean {
 			return finished
 		},
+	}
+}
+
+/**
+ * Anthropic event stream for an Anthropic client: every event is forwarded,
+ * with only the model name corrected. Re-framing it from chunks would lose
+ * thinking blocks and their signatures, citations and server tool results.
+ */
+export function createAnthropicNativeStreamTranslator(options: { model: string }): StreamTranslator {
+	const meter = createAnthropicStreamTranslator(options)
+	let finished = false
+
+	return {
+		handle(event: SseEvent): Array<Record<string, unknown>> {
+			meter.handle(event)
+			const payload = parseSseData(event.data)
+			if (!isPlainObject(payload)) return []
+			const type = asString(payload.type) || asString(event.event)
+			if (type !== "") payload.type = type
+			if (isPlainObject(payload.message) && payload.message.model !== undefined) {
+				payload.message.model = options.model
+			}
+			if (type === "message_stop" || type === "error") finished = true
+			return [payload]
+		},
+		usage: meter.usage,
+		rawUsage: meter.rawUsage,
+		done: () => finished,
 	}
 }

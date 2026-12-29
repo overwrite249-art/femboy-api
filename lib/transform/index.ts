@@ -13,19 +13,24 @@
 
 import { config } from "../config/env.ts"
 import { notImplemented } from "../http/errors.ts"
-import { asRecord, asString } from "../util/json.ts"
+import { asRecord, asString, sanitizeParsed } from "../util/json.ts"
+import type { JsonParseOptions } from "../util/json.ts"
 import type { ChannelDoc } from "../db/types.ts"
 import type { SseEvent } from "./sse.ts"
 
 import {
 	anthropicToOpenaiRequest,
 	anthropicToOpenaiResponse,
+	createAnthropicNativeStreamTranslator,
 	createAnthropicStreamTranslator,
+	DEFAULT_MAX_TOKENS,
 	openaiToAnthropicRequest,
 	openaiToAnthropicResponse,
 } from "./anthropic.ts"
 import {
+	createGeminiNativeStreamTranslator,
 	createGeminiStreamTranslator,
+	geminiNativeRequest,
 	geminiToOpenaiRequest,
 	geminiToOpenaiResponse,
 	openaiToGeminiRequest,
@@ -51,6 +56,8 @@ export type Endpoint =
 	| "chat"
 	| "completions"
 	| "embeddings"
+	/** Gemini only: many embeddings in one call, on a method of its own. */
+	| "embeddings.batch"
 	| "models"
 	| "countTokens"
 	| "images.generations"
@@ -63,17 +70,6 @@ export type Endpoint =
 	| "responses"
 	| "responses.compact"
 	| "search"
-
-/**
- * Endpoints whose bodies and streams are OpenAI-specific shapes with no chat
- * equivalent. They can only be served by an OpenAI-dialect channel and are
- * forwarded as-is rather than translated.
- */
-const OPENAI_ONLY_ENDPOINTS = new Set<Endpoint>(["responses", "responses.compact", "search"])
-
-export function isOpenaiOnlyEndpoint(endpoint: Endpoint): boolean {
-	return OPENAI_ONLY_ENDPOINTS.has(endpoint)
-}
 
 /** True for the Responses API family, whose stream is typed events, not chunks. */
 export function isResponsesEndpoint(endpoint: Endpoint): boolean {
@@ -152,11 +148,13 @@ export function upstreamUrlFor(
 		const method =
 			endpoint === "embeddings"
 				? "embedContent"
-				: endpoint === "countTokens"
-					? "countTokens"
-					: stream
-						? "streamGenerateContent"
-						: "generateContent"
+				: endpoint === "embeddings.batch"
+					? "batchEmbedContents"
+					: endpoint === "countTokens"
+						? "countTokens"
+						: stream
+							? "streamGenerateContent"
+							: "generateContent"
 		if (endpoint === "models") return `${base}/v1beta/models`
 		// alt=sse asks for event framing instead of a JSON array, which cannot
 		// be consumed incrementally.
@@ -262,29 +260,58 @@ export function providerAuthHeaders(channelType: string, secret: string): Record
 }
 
 /**
+ * OpenAI's reasoning models refuse max_tokens. Everything else that speaks this
+ * dialect understands it, and most compatible providers know nothing newer.
+ */
+const NEEDS_COMPLETION_LIMIT = /^(?:[\w.-]+\/)?(?:o\d|gpt-(?:[5-9]|\d\d))/i
+
+/**
  * Converts a request body from the dialect the client used into the one the
- * channel speaks. Same-dialect pairs are returned unchanged.
+ * channel speaks. Same-dialect pairs are returned unchanged apart from the
+ * model name: a round trip through the intermediate form would drop whatever
+ * it cannot express, such as cache markers, thinking blocks and server tools.
  */
 export function transformRequest(args: {
 	from: Dialect
 	to: Dialect
 	body: unknown
 	model: string
+	endpoint?: Endpoint
+	/** Whether the client is reading a stream; Gemini says so only in the path. */
+	stream?: boolean
 }): Record<string, unknown> {
 	const { from, to, body, model } = args
+	const endpoint = args.endpoint ?? "chat"
+
+	if (from === to && to === "gemini") return geminiNativeRequest(body, model, endpoint === "chat")
+	if (from === to && to === "anthropic") {
+		const native: Record<string, unknown> = { ...asRecord(body), model }
+		if (endpoint === "chat") native.max_tokens ??= DEFAULT_MAX_TOKENS
+		return native
+	}
 
 	// Everything routes through the OpenAI shape as the intermediate form, so
 	// adding a dialect costs two converters rather than one per pair.
 	const canonical =
 		from === "openai"
-			? asRecord(body)
+			? { ...asRecord(body) }
 			: from === "anthropic"
 				? anthropicToOpenaiRequest(body)
 				: geminiToOpenaiRequest(body, model)
 
+	if (args.stream) canonical.stream = true
+	if (to === "openai" && from !== "openai" && NEEDS_COMPLETION_LIMIT.test(model)) {
+		canonical.max_completion_tokens = canonical.max_tokens
+		delete canonical.max_tokens
+	}
+
 	switch (to) {
 		case "openai":
-			return { ...canonical, model }
+			// OpenAI reports nothing to bill on a stream unless asked. A client of
+			// another dialect cannot ask, and its framing ignores the extra frame.
+			return args.stream && from !== "openai"
+				? { ...canonical, model, stream_options: { include_usage: true } }
+				: { ...canonical, model }
 		case "anthropic":
 			return { ...openaiToAnthropicRequest({ ...canonical, model }), model }
 		case "gemini":
@@ -299,12 +326,21 @@ export function transformResponse(args: {
 	to: Dialect
 	body: unknown
 	requestedModel: string
+	limits?: JsonParseOptions
 }): Record<string, unknown> {
-	const { from, to, body, requestedModel } = args
+	const { from, to, body, requestedModel, limits } = args
+
+	if (from === to && from !== "openai") {
+		// Only the name is rewritten, and only where the reply carries one:
+		// token counts and embeddings do not.
+		const native = sanitizeParsed(asRecord(body), limits)
+		const field = from === "gemini" ? "modelVersion" : "model"
+		return native[field] === undefined ? native : { ...native, [field]: requestedModel }
+	}
 
 	const canonical =
 		from === "openai"
-			? openaiResponsePassthrough(body, requestedModel)
+			? openaiResponsePassthrough(body, requestedModel, limits)
 			: from === "anthropic"
 				? anthropicToOpenaiResponse(body, requestedModel)
 				: geminiToOpenaiResponse(body, requestedModel)
@@ -322,6 +358,10 @@ export function transformResponse(args: {
 export type AnyStreamTranslator = {
 	handle: (event: SseEvent) => Array<Record<string, unknown>>
 	usage: () => Record<string, unknown>
+	/** The provider's own record, where OpenAI's shape loses a price distinction. */
+	rawUsage?: () => Record<string, unknown>
+	/** Calls of tools the provider ran itself, which are priced separately. */
+	toolCalls?: () => Record<string, number>
 	done: () => boolean
 }
 
@@ -339,8 +379,12 @@ export function createStreamTranslator(args: {
 	suppressUsageFrame?: boolean
 	/** Responses API: typed events, forwarded rather than re-chunked. */
 	responses?: boolean
+	/** The client speaks this dialect too, so its events are forwarded as they are. */
+	native?: boolean
 }): AnyStreamTranslator {
 	if (args.responses) return createResponsesStreamTranslator({ model: args.model })
+	if (args.native && args.from === "anthropic") return createAnthropicNativeStreamTranslator({ model: args.model })
+	if (args.native && args.from === "gemini") return createGeminiNativeStreamTranslator({ model: args.model })
 	switch (args.from) {
 		case "anthropic":
 			return createAnthropicStreamTranslator({ model: args.model, id: args.id })

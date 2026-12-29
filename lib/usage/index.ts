@@ -129,11 +129,18 @@ export async function recordUsage(
 }
 
 /**
+ * Rows committed per transaction. MongoDB aborts a transaction after about 60
+ * seconds, so its length must not grow with the backlog: one round trip per
+ * row and per rollup meant a few hundred buffered rows could never be written
+ * to a distant cluster, and every later flush retried the same ones.
+ */
+const PERSIST_CHUNK = 100
+
+/**
  * Writes rows to their monthly collection.
  *
- * Upserted on the request id so a redelivered row is not a second charge. The
- * id is excluded from the update because it is immutable and already matched
- * by the filter.
+ * Keyed on the request id so a redelivered row is not a second charge: rows
+ * already stored are skipped, together with their rollup increments.
  */
 export async function persist(docs: UsageLogDoc[]): Promise<number> {
 	if (docs.length === 0) return 0
@@ -152,21 +159,32 @@ export async function persist(docs: UsageLogDoc[]): Promise<number> {
 		// Ensure indexes outside the transaction; index creation is not a
 		// transactional operation. The event and every derived counter are.
 		await usageLogs(bucket)
-		for (let attempt = 0; ; attempt++) {
-			try {
-				await (await getDb()).transaction(async (db) => {
-					const collection = db.collection<UsageLogDoc>(usageCollectionName(bucket))
-					for (const doc of rows) {
-						if (await collection.findOne({ _id: doc._id })) continue
-						await collection.insertOne({ ...doc, createdAt: new Date(doc.createdAt) })
-						await incrementRollups(db, [doc])
-					}
-				})
-				break
-			} catch (error) {
-				// Two first deliveries may race at the unique id. Retry against
-				// the committed row rather than adding the rollup again.
-				if (!DuplicateKeyError.is(error) || attempt >= 2) throw error
+		for (let start = 0; start < rows.length; start += PERSIST_CHUNK) {
+			const chunk = rows.slice(start, start + PERSIST_CHUNK)
+			for (let attempt = 0; ; attempt++) {
+				try {
+					await (await getDb()).transaction(async (db) => {
+						const collection = db.collection<UsageLogDoc>(usageCollectionName(bucket))
+						const stored = await collection.find(
+							{ _id: { $in: chunk.map((doc) => doc._id) } }, { projection: { _id: 1 } },
+						)
+						const seen = new Set(stored.map((doc) => doc._id))
+						const fresh: UsageLogDoc[] = []
+						for (const doc of chunk) {
+							if (seen.has(doc._id)) continue
+							seen.add(doc._id)
+							fresh.push({ ...doc, createdAt: new Date(doc.createdAt) })
+						}
+						if (!fresh.length) return
+						await collection.insertMany(fresh)
+						await incrementRollups(db, fresh)
+					})
+					break
+				} catch (error) {
+					// Two first deliveries may race at the unique id. Retry against
+					// the committed row rather than adding the rollup again.
+					if (!DuplicateKeyError.is(error) || attempt >= 2) throw error
+				}
 			}
 		}
 		written += rows.length
@@ -226,40 +244,46 @@ export async function pendingUsageCount(): Promise<number> {
 }
 
 /**
- * Accumulates hourly totals for the console.
+ * Accumulates hourly totals for the console, in the event's own transaction.
  *
- * Rollups are a convenience, not the ledger, so a failure here is swallowed -
- * the authoritative rows are already written and can be re-aggregated.
+ * Rows of one batch mostly share a few buckets, so their increments are summed
+ * first and written together.
  */
 async function incrementRollups(db: Database, docs: UsageLogDoc[]): Promise<void> {
-	if (docs.length === 0) return
-		const collection = db.collection<UsageRollupDoc>(COLLECTIONS.usageRollups)
-		for (const doc of docs) {
-			const bucket = hourBucket(new Date(doc.createdAt))
-			const scopes: Array<{ scope: "user" | "channel" | "model" | "global"; key: string }> = [
-				{ scope: "user", key: doc.userId },
-				{ scope: "channel", key: doc.channelId },
-				{ scope: "model", key: doc.billedModel },
-				{ scope: "global", key: "all" },
-			]
-			for (const { scope, key } of scopes) {
-				if (!key) continue
-				await collection.updateOne(
-					{ _id: `${scope}:${key}:${bucket}` },
-					{
-						$inc: {
-							requests: 1,
-							errors: doc.status === "success" ? 0 : 1,
-							quota: doc.quota,
-							promptTokens: doc.promptTokens,
-							completionTokens: doc.completionTokens,
-						},
-						$set: { scope, key, bucket, updatedAt: new Date() },
-					},
-					true,
-				)
+	const totals = new Map<string, Omit<UsageRollupDoc, "updatedAt">>()
+	for (const doc of docs) {
+		const bucket = hourBucket(new Date(doc.createdAt))
+		const scopes: Array<{ scope: UsageRollupDoc["scope"]; key: string }> = [
+			{ scope: "user", key: doc.userId },
+			{ scope: "channel", key: doc.channelId },
+			{ scope: "model", key: doc.billedModel },
+			{ scope: "global", key: "all" },
+		]
+		for (const { scope, key } of scopes) {
+			if (!key) continue
+			const _id = `${scope}:${key}:${bucket}`
+			let total = totals.get(_id)
+			if (!total) {
+				total = { _id, scope, key, bucket, requests: 0, errors: 0, quota: 0, promptTokens: 0, completionTokens: 0 }
+				totals.set(_id, total)
 			}
+			total.requests += 1
+			total.errors += doc.status === "success" ? 0 : 1
+			total.quota += round(doc.quota)
+			total.promptTokens += round(doc.promptTokens)
+			total.completionTokens += round(doc.completionTokens)
 		}
+	}
+	await db.collection<UsageRollupDoc>(COLLECTIONS.usageRollups).bulkWrite(
+		[...totals.values()].map(({ _id, scope, key, bucket, ...counters }) => ({
+			updateOne: {
+				filter: { _id },
+				update: { $inc: counters, $set: { scope, key, bucket, updatedAt: new Date() } },
+				upsert: true,
+			},
+		})),
+		true,
+	)
 }
 
 /** Public replays use the same event-id transaction, never naked increments. */

@@ -17,6 +17,7 @@
  */
 
 import { invalidateTokenCache } from "../auth/authenticate.ts"
+import { parseCidr } from "../auth/cidr.ts"
 import { digestApiKey, generateApiKey, maskKey } from "../auth/keys.ts"
 import { config } from "../config/env.ts"
 import {
@@ -69,7 +70,10 @@ function optionalNumber(
 	fallback: number,
 ): number {
 	if (value === undefined || value === null) return fallback
-	const parsed = typeof value === "number" ? value : Number(value)
+	// Number("") and Number([]) are 0, which turned an empty value into "set the
+	// balance to nothing".
+	const parsed = typeof value === "number" ? value
+		: typeof value === "string" && value.trim() !== "" ? Number(value) : Number.NaN
 	if (!Number.isFinite(parsed))
 		throw invalidRequest(`${field} must be a number`, field)
 	return parsed
@@ -82,6 +86,15 @@ function stringList(value: unknown, field: string): string[] {
 	if (value.length > 200)
 		throw invalidRequest(`${field} has too many entries`, field)
 	return value.map((entry, index) => requireText(entry, `${field}[${index}]`))
+}
+
+/** A rule that cannot be read matches nobody, which locks the key out everywhere. */
+function ipRules(value: unknown): string[] {
+	const rules = stringList(value, "allowedIps")
+	for (const rule of rules) {
+		if (!parseCidr(rule)) throw invalidRequest(`"${rule.slice(0, 60)}" is not an IP address or range like 198.51.100.0/24`, "allowedIps")
+	}
+	return rules
 }
 
 const ROLES: UserRole[] = ["user", "admin", "root"]
@@ -110,10 +123,16 @@ function asStatus(value: unknown, fallback: EntityStatus): EntityStatus {
 // Users
 // ---------------------------------------------------------------------------
 
+/** BSON has no room for a NUL inside a pattern, so it is written as an escape. */
+const literal = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\0", "\\x00")
+
 /** Case-insensitive "contains" on user input, never as a pattern. */
 export function containsPattern(value: string): RegExp {
-	return new RegExp(value.slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")
+	return new RegExp(literal(value.slice(0, 100)), "i")
 }
+
+/** The whole value, ignoring case. Callers cap the length first. */
+const sameText = (value: string) => ({ $regex: new RegExp("^" + literal(value) + "$", "i") })
 
 export type UserQuery = ListOptions & {
 	q?: string
@@ -123,13 +142,18 @@ export type UserQuery = ListOptions & {
 	sort?: string
 }
 
+/**
+ * Every order ends in _id. MongoDB returns rows with equal keys in any order,
+ * and a different one per page, so people with the same balance (or who never
+ * signed in) showed up on two pages while others were on none.
+ */
 const USER_SORTS: Record<string, Record<string, 1 | -1>> = {
-	newest: { createdAt: -1 },
-	balance: { quota: -1 },
-	lowest: { quota: 1 },
-	used: { usedQuota: -1 },
-	name: { username: 1 },
-	seen: { lastLoginAt: -1 },
+	newest: { createdAt: -1, _id: 1 },
+	balance: { quota: -1, _id: 1 },
+	lowest: { quota: 1, _id: 1 },
+	used: { usedQuota: -1, _id: 1 },
+	name: { username: 1, _id: 1 },
+	seen: { lastLoginAt: -1, _id: 1 },
 }
 
 /** Deleted accounts stay out of every list unless they are asked for. */
@@ -154,7 +178,7 @@ export async function listUsers(options: UserQuery = {}): Promise<UserDoc[]> {
 	return await (
 		await users()
 	).find(userFilter(options), {
-		sort: USER_SORTS[options.sort ?? ""] ?? USER_SORTS.newest,
+		sort: Object.hasOwn(USER_SORTS, options.sort ?? "") ? USER_SORTS[options.sort ?? ""] : USER_SORTS.newest,
 		limit,
 		skip,
 	})
@@ -185,6 +209,35 @@ export async function findUserByUsername(
 	return await (await users()).findOne({ username })
 }
 
+const MAX_USERNAME = 64
+const MAX_EMAIL = 200
+
+/**
+ * The account somebody means at the sign-in form. Phones capitalise the first
+ * letter, so "Olha" finds olha too. The exact name always wins, and a name
+ * that only matches several accounts by case finds none of them. Both lookups
+ * always run: a second one for unknown names only could be timed.
+ */
+export async function findUserForSignIn(username: string): Promise<UserDoc | null> {
+	if (username.length > MAX_USERNAME) return null
+	const [exact, similar] = await Promise.all([
+		findUserByUsername(username),
+		users().then((collection) => collection.find({ username: sameText(username) }, { limit: 2 })),
+	])
+	return exact ?? (similar.length === 1 ? similar[0] : null)
+}
+
+/** "Mira" next to "mira" would be two people nobody can tell apart. */
+export async function usernameTaken(username: string): Promise<boolean> {
+	return username.length <= MAX_USERNAME && Boolean(await (await users()).findOne({ username: sameText(username) }))
+}
+
+export async function emailTaken(email: string, ownerId?: string): Promise<boolean> {
+	if (!email || email.length > MAX_EMAIL) return false
+	const owners = await (await users()).find({ email: sameText(email) }, { limit: 2 })
+	return owners.some((owner) => owner._id !== ownerId)
+}
+
 /** Explicit response allowlist; password verifiers never leave the server. */
 export function userView(user: UserDoc) {
 	return {
@@ -206,20 +259,20 @@ export function userView(user: UserDoc) {
 	}
 }
 
+export const isEmail = (value: string) => value.length <= MAX_EMAIL && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value)
+
 /** Accepts an empty address (no email) or something shaped like one. */
 function asEmail(value: unknown): string {
 	const email = String(value ?? "").trim()
-	if (email && (email.length > 200 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email))) {
+	if (email && !isEmail(email)) {
 		throw invalidRequest("enter a valid email address or leave it empty", "email")
 	}
 	return email
 }
 
 async function assertEmailFree(email: string, ownerId?: string): Promise<void> {
-	if (!email) return
-	const owner = await (await users()).findOne({ email })
 	// Without this the unique index answered with a bare duplicate-key 500.
-	if (owner && owner._id !== ownerId) throw invalidRequest("that email address is already in use", "email")
+	if (await emailTaken(email, ownerId)) throw invalidRequest("that email address is already in use", "email")
 }
 
 function limitNumber(value: unknown, field: string): number {
@@ -232,9 +285,8 @@ export async function createUser(
 	input: Record<string, unknown>,
 	credentials: Partial<PasswordRecord> & { githubId?: string } = {},
 ): Promise<UserDoc> {
-	const username = requireText(input.username, "username", 64)
-	const existing = await findUserByUsername(username)
-	if (existing) throw invalidRequest("that username is taken", "username")
+	const username = requireText(input.username, "username", MAX_USERNAME)
+	if (await usernameTaken(username)) throw invalidRequest("that username is taken", "username")
 	const email = asEmail(input.email)
 	await assertEmailFree(email)
 
@@ -285,7 +337,9 @@ export async function updateUser(
 	}
 	if (patch.email !== undefined) {
 		const email = asEmail(patch.email)
-		await assertEmailFree(email, id)
+		// The console sends the address with every profile change, so one that
+		// was already stored must not stand in the way of the others.
+		if (email !== (user.email ?? "")) await assertEmailFree(email, id)
 		update.email = email
 	}
 	if (patch.role !== undefined) update.role = asRole(patch.role, user.role)
@@ -295,22 +349,31 @@ export async function updateUser(
 		update.group = requireText(patch.group, "group", 64)
 	if (patch.quota !== undefined)
 		update.quota = quotaAmount(optionalNumber(patch.quota, "quota", user.quota))
-	if (patch.rpmLimit !== undefined)
-		update.rpmLimit = limitNumber(patch.rpmLimit, "rpmLimit")
-	if (patch.tpmLimit !== undefined)
-		update.tpmLimit = limitNumber(patch.tpmLimit, "tpmLimit")
+	const unset: Record<string, string> = {}
+	for (const field of ["rpmLimit", "tpmLimit"] as const) {
+		if (patch[field] === undefined) continue
+		const limit = limitNumber(patch[field], field)
+		// The console sends 0 for "Gateway default". Stored as a number it would
+		// tell the limiters there is no limit at all.
+		if (limit === 0) unset[field] = ""
+		else update[field] = limit
+	}
 
 	// Losing the last root would lock everyone out of access settings for good.
 	const losesRoot =
 		user.role === "root" &&
 		((update.role !== undefined && update.role !== "root") ||
 			(update.status !== undefined && update.status !== "enabled"))
-	if (losesRoot && !(await (await users()).findOne({ role: "root", status: "enabled", _id: { $ne: id } }))) {
+	const assertAnotherRoot = async () => {
+		if (await (await users()).findOne({ role: "root", status: "enabled", _id: { $ne: id } })) return
 		throw invalidRequest("this is the last active root account; promote another one first")
 	}
+	if (losesRoot) await assertAnotherRoot()
 
-	const unsetEmail = update.email === ""
-	if (unsetEmail) delete update.email
+	if (update.email === "") {
+		delete update.email
+		unset.email = ""
+	}
 	// Console balance edits carry a compare-and-set guard so in-flight billing
 	// or another operator cannot be overwritten by an amount from a stale table.
 	const filter: Record<string, unknown> = { _id: id }
@@ -328,13 +391,21 @@ export async function updateUser(
 		await users()
 	).updateOne(filter, {
 		$set: update,
-		...(unsetEmail ? { $unset: { email: "" } } : {}),
+		...(Object.keys(unset).length ? { $unset: unset } : {}),
 	})
 	if (!result.matchedCount)
 		throw invalidRequest(
 			"The balance changed. Refresh the account and review the current amount before retrying.",
 			"expectedQuota",
 		)
+	// The other root may have been demoted between the check and the write, so
+	// look again now that this change is visible to whoever did that.
+	if (losesRoot) {
+		await assertAnotherRoot().catch(async (error: unknown) => {
+			await (await users()).updateOne({ _id: id }, { $set: { role: user.role, status: user.status } })
+			throw error
+		})
+	}
 
 	await dropOwnedTokenCaches(id)
 	return await getUser(id)
@@ -420,7 +491,9 @@ async function tokenFilter(userId: string | undefined, query: TokenQuery): Promi
 	if (userId) clauses.push({ userId })
 	const now = new Date()
 	const live = { $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }] }
-	if (query.status === "expired") clauses.push({ status: "enabled", expiresAt: { $lte: now, $ne: null } })
+	// Whatever their switch says: the hourly job turns expired keys off, and
+	// asking for "enabled" here left this filter empty from then on.
+	if (query.status === "expired") clauses.push({ status: { $ne: "deleted" }, expiresAt: { $lte: now, $ne: null } })
 	else if (query.status === "enabled") clauses.push({ status: "enabled" }, live)
 	else if (query.status === "disabled") clauses.push({ status: "disabled" })
 	const q = query.q?.trim()
@@ -513,7 +586,7 @@ export async function createToken(
 		usedQuota: 0,
 		unlimitedQuota: input.unlimitedQuota === true,
 		expiresAt,
-		allowedIps: stringList(input.allowedIps, "allowedIps"),
+		allowedIps: ipRules(input.allowedIps),
 		allowedModels: stringList(input.allowedModels, "allowedModels"),
 		createdAt: now,
 		updatedAt: now,
@@ -540,7 +613,7 @@ export async function updateToken(
 	if (patch.unlimitedQuota !== undefined)
 		update.unlimitedQuota = patch.unlimitedQuota === true
 	if (patch.allowedIps !== undefined)
-		update.allowedIps = stringList(patch.allowedIps, "allowedIps")
+		update.allowedIps = ipRules(patch.allowedIps)
 	if (patch.allowedModels !== undefined) {
 		update.allowedModels = stringList(patch.allowedModels, "allowedModels")
 	}
@@ -657,6 +730,16 @@ function asChannelType(value: unknown): ChannelType {
 		throw invalidRequest(`unsupported channel type "${text}"`, "type")
 	}
 	return text as ChannelType
+}
+
+/** An address no request could be sent to is refused here, like an unknown type. */
+function asBaseUrl(value: unknown): string {
+	const text = requireText(value, "baseUrl", 500)
+	const url = URL.canParse(text) ? new URL(text) : null
+	if (!url?.hostname || !["https:", "http:"].includes(url.protocol)) {
+		throw invalidRequest("baseUrl must be a full address like https://api.example.com", "baseUrl")
+	}
+	return text
 }
 
 function asMapping(value: unknown): Record<string, string> {
@@ -789,7 +872,7 @@ export async function createChannel(
 		_id: id,
 		name: requireText(input.name, "name", 120),
 		type: asChannelType(input.type),
-		baseUrl: requireText(input.baseUrl, "baseUrl", 500),
+		baseUrl: asBaseUrl(input.baseUrl),
 		status: asStatus(input.status, "enabled"),
 		priority: optionalNumber(input.priority, "priority", 0),
 		weight: optionalNumber(input.weight, "weight", 0),
@@ -836,7 +919,7 @@ export async function updateChannel(
 	}
 	if (patch.type !== undefined) update.type = asChannelType(patch.type)
 	if (patch.baseUrl !== undefined)
-		update.baseUrl = requireText(patch.baseUrl, "baseUrl", 500)
+		update.baseUrl = asBaseUrl(patch.baseUrl)
 	if (patch.status !== undefined)
 		update.status = asStatus(patch.status, channel.status)
 	if (patch.priority !== undefined) {
@@ -862,7 +945,7 @@ export async function updateChannel(
 	if (patch.headers !== undefined) update.headers = asHeaders(patch.headers)
 	if (patch.config !== undefined) update.config = channelConfig(patch.config)
 	if (patch.testModel !== undefined)
-		update.testModel = String(patch.testModel).trim().slice(0, 200)
+		update.testModel = typeof patch.testModel === "string" ? patch.testModel.trim().slice(0, 200) : ""
 	if (patch.rpmLimit !== undefined)
 		update.rpmLimit = optionalNumber(patch.rpmLimit, "rpmLimit", 0)
 

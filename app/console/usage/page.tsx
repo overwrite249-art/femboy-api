@@ -15,6 +15,7 @@ import {
 	Money,
 	PageHeader,
 	Panel,
+	PersonOptions,
 	Pill,
 	RankList,
 	RefreshButton,
@@ -29,6 +30,7 @@ import {
 	quotaToUsd,
 	useApi,
 	useParam,
+	usePeople,
 	useSettled,
 	withQuery,
 } from "../ui.tsx"
@@ -104,7 +106,7 @@ export default function UsagePage() {
 	const filter = { bucket, status, userId: user, tokenId: token, channelId: channel, model: byId ? "" : search, requestId: byId ? search : "" }
 	const summary = useApi<{ summary: Summary; quotaPerUnit: number }>(bucket ? "/api/admin/usage/summary?bucket=" + bucket : null)
 	const log = useApi<Page>(bucket ? withQuery("/api/admin/usage", { ...filter, limit: SIZE + 1, skip: page * SIZE }) : null)
-	const people = useApi<{ users: { _id: string; username: string }[] }>("/api/admin/users?limit=200&sort=name")
+	const people = usePeople()
 	const channels = useApi<{ channels: { _id: string; name: string }[] }>("/api/admin/channels?limit=200")
 	const data = summary.data?.summary
 	const per = summary.data?.quotaPerUnit ?? log.data?.quotaPerUnit ?? 500_000
@@ -123,16 +125,19 @@ export default function UsagePage() {
 		setError("")
 		setExporting(1)
 		try {
-			const all: Row[] = []
+			// Requests that come in meanwhile push the rest along by as many places,
+			// so the same one can be on two pages.
+			const found = new Map<string, Row>()
 			const users: Record<string, string> = {}, names: Record<string, string> = {}
 			for (let skip = 0; skip < EXPORT_LIMIT; skip += 200) {
 				const body = await api.get<Page>(withQuery("/api/admin/usage", { ...filter, limit: 200, skip }))
-				all.push(...body.usage)
+				for (const row of body.usage) found.set(row.requestId, row)
 				Object.assign(users, body.users)
 				Object.assign(names, body.channels)
-				setExporting(all.length || 1)
+				setExporting(found.size || 1)
 				if (body.usage.length < 200) break
 			}
+			const all = [...found.values()]
 			downloadCsv(
 				`gateway-usage-${bucket}.csv`,
 				["Time", "Request ID", "User", "Model", "Channel", "Endpoint", "Input tokens", "Output tokens", "Quota", "USD", "Milliseconds", "HTTP status", "Outcome", "Error"],
@@ -190,7 +195,7 @@ export default function UsagePage() {
 				<div className="toolbar">
 					<SearchInput value={query} onChange={setQuery} placeholder="Exact model or request ID…" />
 					<Segmented label="Filter by outcome" value={status} onChange={setStatus} options={[["all", "All"], ["success", "Worked"], ["error", "Failed"], ["aborted", "Stopped"]]} />
-					<span className="filter-control"><select aria-label="Filter by person" value={user} onChange={(event) => setUser(event.target.value)}><option value="">Everyone</option>{(people.data?.users ?? []).map((person) => <option key={person._id} value={person._id}>{person.username}</option>)}</select></span>
+					<span className="filter-control"><select aria-label="Filter by person" value={user} onChange={(event) => setUser(event.target.value)}><option value="">Everyone</option><PersonOptions people={people} value={user} name={log.data?.users[user]} /></select></span>
 					<span className="filter-control"><select aria-label="Filter by channel" value={channel} onChange={(event) => setChannel(event.target.value)}><option value="">Every channel</option>{(channels.data?.channels ?? []).map((row) => <option key={row._id} value={row._id}>{row.name}</option>)}</select></span>
 					{token ? <button type="button" className="pref-choice" aria-pressed="true" onClick={() => setToken("")}>One key only ✕</button> : null}
 				</div>

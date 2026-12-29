@@ -43,7 +43,7 @@ export default function PlaygroundPage() {
 			// A question that failed is left out together with its error.
 			...messages.filter((turn, index) => turn.content && !turn.failed && !messages[index + 1]?.failed).map(({ role, content }) => ({ role, content })),
 		],
-		max_tokens: Math.min(4096, Math.max(1, Number(limit) || 512)),
+		max_tokens: Math.min(4096, Math.max(1, Math.floor(Number(limit)) || 512)),
 		...(temperature === "" ? {} : { temperature: Number(temperature) }),
 	})
 
@@ -63,10 +63,13 @@ export default function PlaygroundPage() {
 		setBusy(true)
 		const abort = new AbortController()
 		controller.current = abort
-		const timer = setTimeout(() => abort.abort(), TIMEOUT_MS)
+		let late = false
+		const timer = setTimeout(() => { late = true; abort.abort() }, TIMEOUT_MS)
 		const started = performance.now()
-		let answer = "", tokens: number | undefined
-		const show = (patch: Partial<Turn>) => setTurns([...history, { role: "assistant", content: answer, ...patch }])
+		let answer = "", tokens: number | undefined, frame = 0
+		// A piece still waiting for its frame would otherwise be drawn after the
+		// result, and wipe the note, the error mark or both.
+		const show = (patch: Partial<Turn>) => { cancelAnimationFrame(frame); frame = 0; setTurns([...history, { role: "assistant", content: answer, ...patch }]) }
 		const took = () => `${((performance.now() - started) / 1000).toFixed(1)} s${tokens ? `, ${formatNumber(tokens)} tokens` : ""}`
 		try {
 			const response = await fetch("/v1/chat/completions", {
@@ -79,14 +82,12 @@ export default function PlaygroundPage() {
 				body: JSON.stringify({ ...build(history), stream: true, stream_options: { include_usage: true } }),
 			})
 			if (response.ok && response.headers.get("content-type")?.includes("event-stream")) {
-				let frame = 0
 				await readChatStream(response, (chunk) => {
 					answer += chunk.text
 					tokens = chunk.tokens ?? tokens
 					// At most one render per frame, however fast the pieces arrive.
 					if (!frame) frame = requestAnimationFrame(() => { frame = 0; show({}) })
 				})
-				cancelAnimationFrame(frame)
 				show(answer ? { note: took() } : { content: "The model returned an empty answer.", failed: true, note: took() })
 			} else {
 				const text = await readBoundedResponse(response)
@@ -101,9 +102,11 @@ export default function PlaygroundPage() {
 			}
 		} catch (cause) {
 			const stopped = abort.signal.aborted
-			if (stopped && answer) show({ note: "Stopped" })
+			const why = late ? "No answer within two minutes" : stopped ? "Stopped" : cause instanceof Error && !/fetch|network|load failed/i.test(cause.message) ? cause.message : "The request could not be completed. Check your connection."
+			// What already arrived is kept: it was paid for.
+			if (answer) show({ note: late ? "Cut off after two minutes" : stopped ? why : `Ended early: ${why}` })
 			else {
-				answer = stopped ? "Stopped before anything arrived. The provider may still have charged for it." : cause instanceof Error && !/fetch|network/i.test(cause.message) ? cause.message : "The request could not be completed. Check your connection."
+				answer = late ? `${why}. The provider may still have charged for it.` : stopped ? "Stopped before anything arrived. The provider may still have charged for it." : why
 				show({ failed: true })
 			}
 		} finally {

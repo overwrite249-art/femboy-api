@@ -264,8 +264,13 @@ export function SecretOnce(props: {
 	value: string
 	onDone: () => void
 }) {
+	const box = useRef<HTMLDivElement>(null)
+	useEffect(() => {
+		// It appears above whatever button made it, which can be a long way up.
+		box.current?.scrollIntoView({ block: "center" })
+	}, [props.value])
 	return (
-		<div className="section">
+		<div className="section" ref={box}>
 			<Callout tone="ok">
 				<strong>{props.label}</strong> is shown once. It is stored only as a
 				digest, so nobody can display it again, including you.
@@ -336,6 +341,46 @@ export function useApi<T>(path: string | null): Resource<T> {
 	return state.path === path
 		? { data: state.data, error: state.error, loading: state.loading, reload }
 		: { data: null, error: "", loading: Boolean(path), reload }
+}
+
+export type Person = { _id: string; username: string; displayName?: string }
+
+/** Everyone, by name, for the person pickers. The API hands out 200 at a time. */
+export function usePeople(): Person[] {
+	const [people, setPeople] = useState<Person[]>([])
+	useEffect(() => {
+		const controller = new AbortController()
+		void (async () => {
+			const all: Person[] = []
+			try {
+				for (;;) {
+					const body = await api.get<{ users: Person[]; total: number }>(`/api/admin/users?limit=200&skip=${all.length}&sort=name`, controller.signal)
+					all.push(...body.users)
+					if (controller.signal.aborted) return
+					setPeople([...all])
+					if (!body.users.length || all.length >= body.total) return
+				}
+			} catch {
+				/* The page works without the picker; its own request says what is wrong. */
+			}
+		})()
+		return () => controller.abort()
+	}, [])
+	return people
+}
+
+/**
+ * The options of a person picker. Somebody who is not in the list, a deleted
+ * account for example, gets an entry of their own: without it the picker says
+ * "Everyone" while the page shows one person.
+ */
+export function PersonOptions({ people, value, name, full = false }: { people: Person[]; value: string; name?: string; full?: boolean }) {
+	return (
+		<>
+			{value && !people.some((person) => person._id === value) ? <option value={value}>{name ?? "One person"}</option> : null}
+			{people.map((person) => <option key={person._id} value={person._id}>{full && person.displayName && person.displayName !== person.username ? `${person.displayName} (${person.username})` : person.username}</option>)}
+		</>
+	)
 }
 
 export function ErrorNote(props: { message: string }) {
@@ -462,12 +507,29 @@ export function useSettled<T>(value: T, delay = 280): T {
 	return settled
 }
 
-/** State seeded from ?name=, and re-seeded when a link changes it. */
+/**
+ * State seeded from ?name=, and re-seeded when a link changes it. Changing it
+ * here drops ?name= from the address: it no longer describes the page, and with
+ * it still there, following the same link again would change nothing.
+ */
 export function useParam(name: string, fallback = ""): [string, (value: string) => void] {
 	const given = useSearchParams()?.get(name) ?? fallback
 	const [value, setValue] = useState(given)
-	useEffect(() => setValue(given), [given])
-	return [value, setValue]
+	const dropped = useRef(false)
+	useEffect(() => {
+		if (dropped.current) dropped.current = false
+		else setValue(given)
+	}, [given])
+	const change = useCallback((next: string) => {
+		setValue(next)
+		const url = new URL(window.location.href)
+		if (!url.searchParams.has(name)) return
+		// Only a value other than the fallback makes `given` change below.
+		dropped.current = url.searchParams.get(name) !== fallback
+		url.searchParams.delete(name)
+		history.replaceState(null, "", url.pathname + url.search)
+	}, [name, fallback])
+	return [value, change]
 }
 
 /** Builds "/path?a=1" from the values that are set. */
@@ -586,6 +648,9 @@ export function AmountField(props: {
 	useEffect(() => {
 		// Only follow changes that came from outside this field.
 		if (props.units === sent.current) return
+		// Emptied here and kept as zero by the parent: writing that zero back
+		// put it in front of whatever was typed next.
+		if (!props.units && sent.current === null) return
 		sent.current = props.units
 		setText(show(props.units, mode))
 	}, [props.units])
@@ -606,11 +671,13 @@ export function AmountField(props: {
 					type="number"
 					inputMode="decimal"
 					min={0}
+					// Beyond this a balance cannot be counted exactly, and the server refuses it.
+					max={mode === "usd" ? Math.floor(Number.MAX_SAFE_INTEGER / props.per) : Number.MAX_SAFE_INTEGER}
 					step={mode === "usd" ? "any" : 1}
 					value={text}
 					required={props.required}
 					disabled={props.disabled}
-					autoFocus={props.autoFocus}
+					data-autofocus={props.autoFocus || undefined}
 					placeholder="0"
 					onChange={(event) => update(event.target.value)}
 				/>
@@ -754,6 +821,12 @@ export function DataTable<T>(props: {
 /** "51-100 of 230", with the buttons only when there is somewhere to go. */
 export function Pager(props: { page: number; size: number; total: number; loading: boolean; onPage: (page: number) => void; noun?: string }) {
 	const { page, size, total } = props
+	const last = Math.max(0, Math.ceil(total / size) - 1)
+	useEffect(() => {
+		// The last row of the last page was deleted: show the page before it
+		// instead of an empty list with no way back.
+		if (!props.loading && page > last) props.onPage(last)
+	}, [page, last, props.loading])
 	const from = total ? page * size + 1 : 0
 	const to = Math.min(total, (page + 1) * size)
 	return (

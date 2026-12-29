@@ -2,7 +2,8 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { auditSentence } from "../../lib/console/audit-text.ts"
 import { readChatStream } from "../../lib/console/playground.ts"
-import { DEFAULT_PREFERENCES, preferencesBootScript } from "../../lib/console/preferences.ts"
+import { linkError, signInError } from "../../lib/console/sign-in-errors.ts"
+import { DEFAULT_PREFERENCES, FALLBACKS_GLOBAL, chosenPreferences, preferencesBootScript } from "../../lib/console/preferences.ts"
 
 const stream = (...parts: string[]) => {
 	const encoder = new TextEncoder()
@@ -54,4 +55,29 @@ test("light effects are decided before first paint", () => {
 	assert.equal(run({}).lite, "off")
 	assert.equal(run({ deviceMemory: 1 }, '{"effects":"full"}').lite, "off")
 	assert.equal(run({ deviceMemory: 8 }, '{"effects":"lite"}').lite, "on")
+})
+
+test("the boot script hands the operator's defaults to the preferences page", () => {
+	const document = { documentElement: { dataset: {} as Record<string, string> } }
+	const storage = { getItem: (key: string) => (key === "femboy-ui-prefs" ? '{"density":"compact","accent":"nope"}' : null) }
+	try {
+		new Function("navigator", "localStorage", "sessionStorage", "document", preferencesBootScript({ theme: "dark", accent: "mint", cats: "calm" }))({}, storage, storage, document)
+		const given = (globalThis as Record<string, any>)[FALLBACKS_GLOBAL]
+		assert.deepEqual([given.theme, given.accent, given.cats, given.density], ["dark", "mint", "calm", "comfortable"])
+		assert.deepEqual([document.documentElement.dataset.accent, document.documentElement.dataset.density], ["mint", "compact"])
+	} finally {
+		delete (globalThis as Record<string, any>)[FALLBACKS_GLOBAL]
+	}
+	// Only a real choice is kept, so later operator defaults still apply.
+	assert.deepEqual(chosenPreferences({ density: "compact", accent: "nope", unknown: "x" }), { density: "compact" })
+	assert.deepEqual(chosenPreferences(null), {})
+})
+
+test("provider sign-in reasons are explained, unknown ones generically", () => {
+	for (const code of ["cancelled", "expired", "not_linked", "inactive", "rate_limited", "unavailable"])
+		assert.notEqual(signInError(code), signInError("failed"), code)
+	assert.match(linkError("taken"), /already linked/)
+	// The code comes from the address bar.
+	assert.equal(signInError("constructor"), signInError("failed"))
+	assert.equal(linkError("<b>"), linkError("failed"))
 })

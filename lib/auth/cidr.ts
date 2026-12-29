@@ -137,7 +137,10 @@ export function parseCidr(cidr: string): ParsedCidr | null {
 		const code = suffix.charCodeAt(i)
 		if (code < 48 || code > 57) return null
 	}
-	const bits = Number(suffix)
+	let bits = Number(suffix)
+	// ipToBytes() reduced ::ffff:a.b.c.d to its IPv4 bytes, so the length has to
+	// lose the same 96 bits. Without this such a rule never matched anybody.
+	if (width === 32 && base.includes(":") && bits >= 96 && bits <= 128) bits -= 96
 	if (bits > width) return null
 	return { bytes, bits }
 }

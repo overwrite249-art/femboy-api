@@ -6,6 +6,7 @@ import {
 	CopyButton,
 	ThemePicker,
 	useConfirm,
+	useTheme,
 	useToast,
 } from "../../components/interface.tsx"
 import {
@@ -17,7 +18,8 @@ import {
 import type { PreferenceName } from "../../components/preferences.tsx"
 import { PROVIDER_TINT, ProviderIcon } from "../../components/provider-icons.tsx"
 import { Cat } from "../../components/cats.tsx"
-import { api } from "../api.ts"
+import { linkError } from "../../../lib/console/sign-in-errors.ts"
+import { api, messageOf } from "../api.ts"
 import { useSession } from "../session-context.tsx"
 import {
 	Callout,
@@ -65,6 +67,7 @@ const PREFERENCE_ROWS: Array<{ name: PreferenceName; title: string; hint: string
 
 function AppearanceSettings() {
 	const prefs = usePreferences()
+	const { resetTheme } = useTheme()
 	return (
 		<div className="pref-grid">
 			<div className="pref-row">
@@ -103,7 +106,7 @@ function AppearanceSettings() {
 					Saved in this browser only. API keys and session tokens are never
 					stored in localStorage.
 				</p>
-				<button className="btn btn-small" type="button" onClick={resetPreferences}>
+				<button className="btn btn-small" type="button" onClick={() => { resetPreferences(); resetTheme() }}>
 					<RotateCcw size={14} />
 					Reset appearance
 				</button>
@@ -117,24 +120,34 @@ function SignInMethods({ role }: { role?: string }) {
 	const confirm = useConfirm()
 	const [providers, setProviders] = useState<SignInProvider[] | null>(null)
 	const [error, setError] = useState("")
+	const [notice, setNotice] = useState("")
 	const [reload, setReload] = useState(0)
 	useEffect(() => {
 		let cancelled = false
-		fetch("/api/auth/providers", { credentials: "same-origin" })
-			.then((response) => response.json())
-			.then((body: { providers?: SignInProvider[] }) => {
+		api.get<{ providers?: SignInProvider[] }>("/api/auth/providers")
+			.then((body) => {
 				if (!cancelled) setProviders(body.providers ?? [])
 			})
-			.catch(() => {
-				if (!cancelled) setError("Sign-in methods could not be loaded.")
+			.catch((cause: unknown) => {
+				if (!cancelled) setError("Sign-in methods could not be loaded. " + messageOf(cause))
 			})
 		return () => {
 			cancelled = true
 		}
 	}, [reload])
 	useEffect(() => {
-		const linked = new URLSearchParams(window.location.search).get("linked")
+		const url = new URL(window.location.href)
+		const linked = url.searchParams.get("linked"), failed = url.searchParams.get("link_error")
+		if (!linked && !failed) return
 		if (linked) notify(`Linked ${linked}. You can now sign in with it.`)
+		if (failed) {
+			notify(linkError(failed), "bad")
+			setNotice(linkError(failed))
+		}
+		// Said once: reloading the page must not announce it again.
+		url.searchParams.delete("linked")
+		url.searchParams.delete("link_error")
+		history.replaceState(null, "", url.pathname + url.search)
 	}, [notify])
 	async function unlink(provider: SignInProvider) {
 		if (
@@ -146,20 +159,14 @@ function SignInMethods({ role }: { role?: string }) {
 			}))
 		)
 			return
-		const csrf = document.cookie.split("; ").find((part) => part.startsWith("fb_csrf="))?.slice(8) ?? ""
-		const response = await fetch("/api/auth/unlink", {
-			method: "POST",
-			credentials: "same-origin",
-			headers: { "content-type": "application/json", "x-csrf-token": decodeURIComponent(csrf) },
-			body: JSON.stringify({ provider: provider.id }),
-		})
-		if (response.ok) {
+		setError("")
+		try {
+			await api.post("/api/auth/unlink", { provider: provider.id })
 			notify(`${provider.label} unlinked.`)
 			setReload((value) => value + 1)
-			return
+		} catch (cause) {
+			setError(messageOf(cause))
 		}
-		const body = (await response.json().catch(() => ({}))) as { error?: { message?: string } }
-		setError(body.error?.message ?? "That sign-in method could not be unlinked.")
 	}
 	const operator = role === "admin" || role === "root"
 	const shown = (providers ?? []).filter((provider) => provider.enabled || operator)
@@ -204,9 +211,9 @@ function SignInMethods({ role }: { role?: string }) {
 )
 	return (
 		<>
-			<ErrorNote message={error} />
+			<ErrorNote message={error || notice} />
 			{!providers ? (
-				<Loading rows={3} />
+				error ? null : <Loading rows={3} />
 			) : !shown.length ? (
 				<p className="hint">No sign-in providers are configured on this deployment.</p>
 			) : (
@@ -266,11 +273,7 @@ export default function SettingsPage() {
 			list.reload()
 			notify("Setting saved.")
 		} catch (cause) {
-			setError(
-				cause instanceof Error
-					? cause.message
-					: "The setting could not be saved.",
-			)
+			setError(messageOf(cause))
 		} finally {
 			pending.current = false
 			setBusy(false)
@@ -282,7 +285,7 @@ export default function SettingsPage() {
 			<PageHeader
 				eyebrow="system"
 				title="Preferences"
-				description="How the console looks to you, how you sign in, and any extra stored values."
+				description={staff ? "How the console looks to you, how you sign in, and any extra stored values." : "How the console looks to you, and how you sign in."}
 				actions={staff ? <RefreshButton onClick={list.reload} loading={list.loading} /> : undefined}
 			/>
 			<ErrorNote message={error || list.error} />
@@ -320,8 +323,8 @@ export default function SettingsPage() {
 				<>
 			<section className="section">
 				<Panel title="Stored configuration" note="Not environment variables">
-					{list.loading && !list.data ? (
-						<Loading />
+					{!list.data ? (
+						list.loading ? <Loading /> : <p className="hint">The stored values could not be loaded.</p>
 					) : !rows.length ? (
 						<Empty>
 							<h3>No stored settings</h3>

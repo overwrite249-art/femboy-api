@@ -13,7 +13,7 @@
  */
 
 import { config } from "../config/env.ts"
-import { safeJsonParse } from "../util/json.ts"
+import { asRecord, safeJsonParse } from "../util/json.ts"
 import { redactProviderValue } from "../http/redact.ts"
 import { channels } from "../db/index.ts"
 import type { ChannelDoc, TaskDoc } from "../db/types.ts"
@@ -21,7 +21,7 @@ import { buildUpstreamHeaders } from "../http/headers.ts"
 import { pickChannelKey, selectChannelKey } from "../routing/keys.ts"
 import { providerAuthHeaders } from "../transform/index.ts"
 import { readCappedText, upstreamFetch } from "../upstream/fetch.ts"
-import { dueTasks, isExpired, nextPollDelayMs, refundFailedTask, updateTask } from "./index.ts"
+import { dueTasks, failTask, isExpired, nextPollDelayMs, updateOpenTask } from "./index.ts"
 
 const SUCCESS_WORDS = [
 	"success",
@@ -103,13 +103,9 @@ export function interpretPollResult(payload: unknown): Interpretation {
 			? progressRaw
 			: progressRaw + "%"
 		: "0%"
-	const failReason = firstString(flat, [
-		"failReason",
-		"fail_reason",
-		"error",
-		"error_message",
-		"message",
-	])
+	const reasonFields = ["failReason", "fail_reason", "error", "error_message", "message"]
+	// OpenAI-style jobs put the reason inside an error object.
+	const failReason = firstString(flat, reasonFields) || firstString(asRecord(flat.error), ["message", "code"])
 
 	if (FAILURE_WORDS.includes(word)) {
 		return {
@@ -150,6 +146,10 @@ export function pollUrlFor(channel: ChannelDoc, task: TaskDoc): string {
 			return base + "/api/v1/task/" + id
 		case "kling":
 			return base + "/v1/videos/generations/" + id
+		case "video":
+			// The submit path is OpenAI's POST /v1/videos; a job is read back
+			// from the same collection.
+			return base + "/v1/videos/" + id
 		case "vidu":
 			return base + "/ent/v2/tasks/" + id + "/creations"
 		case "jimeng":
@@ -173,12 +173,12 @@ export async function pollDueTasks(limit = 50): Promise<Record<string, number>> 
 		polled += 1
 
 		if (isExpired(task)) {
-			await updateTask(task.taskId, {
+			const closed = await updateOpenTask(task.taskId, {
 				status: "expired",
 				finishTime: new Date(),
 				failReason: "the provider did not finish within the tracking window",
 			})
-			expired += 1
+			if (closed) expired += 1
 			continue
 		}
 
@@ -187,7 +187,7 @@ export async function pollDueTasks(limit = 50): Promise<Record<string, number>> 
 		try {
 			if (!task.upstreamTaskId) {
 				// Submitted but the provider never told us what to poll.
-				await updateTask(task.taskId, {
+				await updateOpenTask(task.taskId, {
 					pollCount: nextCount,
 					nextPollAt: new Date(Date.now() + nextPollDelayMs(nextCount)),
 				})
@@ -196,13 +196,7 @@ export async function pollDueTasks(limit = 50): Promise<Record<string, number>> 
 
 			const channel = await (await channels()).findOne({ _id: task.channelId })
 			if (!channel) {
-				await updateTask(task.taskId, {
-					status: "failure",
-					finishTime: new Date(),
-					failReason: "the channel that accepted this job no longer exists",
-				})
-				await refundFailedTask(task.taskId).catch(() => 0)
-				failed += 1
+				if (await failTask(task.taskId, { failReason: "the channel that accepted this job no longer exists" })) failed += 1
 				continue
 			}
 
@@ -226,7 +220,7 @@ export async function pollDueTasks(limit = 50): Promise<Record<string, number>> 
 			const text = await readCappedText(response).catch(() => "")
 			if (!response.ok) {
 				errors += 1
-				await updateTask(task.taskId, {
+				await updateOpenTask(task.taskId, {
 					pollCount: nextCount,
 					nextPollAt: new Date(Date.now() + nextPollDelayMs(nextCount)),
 				})
@@ -241,6 +235,15 @@ export async function pollDueTasks(limit = 50): Promise<Record<string, number>> 
 			}
 
 			const verdict = interpretPollResult(parsed)
+			if (verdict.status === "failure") {
+				const closed = await failTask(task.taskId, {
+					progress: verdict.progress,
+					pollCount: nextCount,
+					failReason: verdict.failReason ?? "the provider reported a failure",
+				})
+				if (closed) failed += 1
+				continue
+			}
 			const patch: Partial<TaskDoc> = {
 				status: verdict.status,
 				progress: verdict.progress,
@@ -249,20 +252,14 @@ export async function pollDueTasks(limit = 50): Promise<Record<string, number>> 
 			if (verdict.status === "success") {
 				patch.finishTime = new Date()
 				patch.result = verdict.result ?? {}
-				finished += 1
-			} else if (verdict.status === "failure") {
-				patch.finishTime = new Date()
-				patch.failReason = verdict.failReason ?? "the provider reported a failure"
-				failed += 1
 			} else {
 				patch.nextPollAt = new Date(Date.now() + nextPollDelayMs(nextCount))
 			}
 
-			await updateTask(task.taskId, patch)
-			if (verdict.status === "failure") await refundFailedTask(task.taskId).catch(() => 0)
+			if (await updateOpenTask(task.taskId, patch) && verdict.status === "success") finished += 1
 		} catch {
 			errors += 1
-			await updateTask(task.taskId, {
+			await updateOpenTask(task.taskId, {
 				pollCount: nextCount,
 				nextPollAt: new Date(Date.now() + nextPollDelayMs(nextCount)),
 			}).catch(() => {})

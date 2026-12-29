@@ -10,6 +10,7 @@
 import { hmacSha256Hex } from "../util/crypto.ts"
 import { config } from "../config/env.ts"
 import { sanitizeParsed } from "../util/json.ts"
+import type { JsonParseOptions } from "../util/json.ts"
 
 const MAX_REDACT_INPUT = 128 * 1024
 
@@ -81,8 +82,8 @@ export function sanitizeProviderError(input: string, secret: string): string {
 }
 
 /** Exact credential removal without truncating legitimate model output. */
-export function redactProviderValue<T>(value: T, secret: string): T {
-	const clean = sanitizeParsed(value)
+export function redactProviderValue<T>(value: T, secret: string, limits: JsonParseOptions = {}): T {
+	const clean = sanitizeParsed(value, limits)
 	if (!secret) return clean
 	function walk(item: unknown): unknown {
 		if (typeof item === "string") return item.split(secret).join(REDACTION)

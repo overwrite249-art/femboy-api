@@ -21,16 +21,17 @@ import {
 	authenticate,
 	effectiveDirectives,
 } from "../auth/authenticate.ts"
+import type { Identity } from "../auth/authenticate.ts"
 import { channels } from "../db/index.ts"
 import type { ChannelDoc, TaskPlatform } from "../db/types.ts"
 import { buildUpstreamHeaders, filterDownstreamHeaders } from "../http/headers.ts"
-import { GatewayError, forbidden, fromUpstream, malformedUpstreamBody, noChannelAvailable } from "../http/errors.ts"
+import { ErrorCode, GatewayError, forbidden, fromUpstream, malformedUpstreamBody, noChannelAvailable } from "../http/errors.ts"
 import { redactProviderValue, sanitizeProviderError } from "../http/redact.ts"
 import { asRecord, safeJsonParse } from "../util/json.ts"
 import { isTaskSubmitPathAllowed, prepareTaskBody } from "./policy.ts"
 import { errorResponse, jsonResponse, withGatewayHeaders } from "../http/respond.ts"
 import { finalizeQuota, preConsumedQuota, releaseQuota, reserveQuota } from "../quota/index.ts"
-import { enforceRequestLimits, enforceSuccessWindow } from "../ratelimit/index.ts"
+import { enforceRequestLimits, enforceSuccessWindow, releaseSuccessSlot } from "../ratelimit/index.ts"
 import { readLimitedBytes } from "../relay/passthrough.ts"
 import { pickChannelKey, selectChannelKey } from "../routing/keys.ts"
 import { providerAuthHeaders } from "../transform/index.ts"
@@ -45,6 +46,7 @@ import { assertServiceOpen } from "../site/settings.ts"
 import {
 	createTask,
 	extractUpstreamTaskId,
+	failTask,
 	listTasks,
 	markSubmitted,
 	mjTaskView,
@@ -104,10 +106,12 @@ export async function handleTaskSubmit(
 ): Promise<Response> {
 	const dialect = options.platform === "midjourney" ? "midjourney" : "openai"
 	let requestId = ""
+	let caller: Identity | null = null
 	try {
 		const auth = await authenticate(req)
 		requestId = auth.requestId
 		const identity = auth.identity
+		caller = identity
 		const startedAt = auth.startedAt || nowMs()
 
 		// The platform name is the entitlement and pricing key, so a token can be
@@ -200,6 +204,10 @@ export async function handleTaskSubmit(
 			const text = await readCappedText(response)
 			const payload = asRecord(redactProviderValue(parseJsonObject(text), usedSecret))
 			const upstreamTaskId = extractUpstreamTaskId(payload)
+			// Midjourney proxies answer a full queue or a banned prompt with HTTP
+			// 200 and a refusal code. Every accepted job carries its id, so a
+			// reply without one is a refusal, not a finished and payable result.
+			const refused = options.platform === "midjourney" && !upstreamTaskId
 
 			const task = await createTask({
 				platform: options.platform,
@@ -216,6 +224,11 @@ export async function handleTaskSubmit(
 
 			if (upstreamTaskId) {
 				await markSubmitted(task.taskId, upstreamTaskId)
+			} else if (refused) {
+				await failTask(task.taskId, {
+					failReason: typeof payload.description === "string" && payload.description
+						? payload.description : "the provider refused this job",
+				})
 			} else {
 				// Nothing to poll. Whatever came back is the whole result.
 				await updateTask(task.taskId, {
@@ -239,11 +252,11 @@ export async function handleTaskSubmit(
 					endpoint: options.endpoint ?? "images.generations",
 					dialect: "openai",
 					stream: false,
-					usage,
-					quota,
+					...(refused ? { errorCode: ErrorCode.UPSTREAM_ERROR } : { usage }),
+					quota: refused ? 0 : quota,
 					elapsedMs: nowMs() - startedAt,
 					retries: 0,
-					status: "success",
+					status: refused ? "error" : "success",
 					httpStatus: 200,
 					ipHash: auth.ipHash,
 				},
@@ -287,6 +300,7 @@ export async function handleTaskSubmit(
 			throw gatewayError
 		}
 	} catch (error) {
+		if (caller) await releaseSuccessSlot(caller, requestId)
 		return errorResponse(GatewayError.from(error), dialect, { requestId })
 	}
 }

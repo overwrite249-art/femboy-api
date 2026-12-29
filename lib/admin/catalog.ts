@@ -59,8 +59,10 @@ import { getSiteSettings } from "../site/settings.ts"
 import { containsPattern, listTokens, listUsers, usernames } from "./store.ts"
 
 function positive(value: unknown, field: string): number {
-	const parsed = typeof value === "number" ? value : Number(value)
-	if (!Number.isFinite(parsed) || parsed < 0) {
+	// Number("") and Number(null) are 0, and a price of 0 means free.
+	const given = typeof value === "number" || (typeof value === "string" && value.trim() !== "")
+	const parsed = Number(value)
+	if (!given || !Number.isFinite(parsed) || parsed < 0) {
 		throw invalidRequest(`${field} must be a non-negative number`, field)
 	}
 	return parsed
@@ -145,7 +147,10 @@ export async function upsertPricing(
 }
 
 export async function deletePricing(model: string): Promise<void> {
-	await (await modelPricing()).deleteOne({ _id: { $in: [...new Set([model, normalizeModelName(model)])] } })
+	// The row as listed first. A leftover "openai/gpt-4o" can sit next to the
+	// live "gpt-4o"; matching both at once deleted whichever sorted first.
+	const rows = await modelPricing()
+	if (!(await rows.deleteOne({ _id: model }))) await rows.deleteOne({ _id: normalizeModelName(model) })
 	await redisDel(pricingCacheKey(model))
 }
 
@@ -287,8 +292,9 @@ export async function listRedemptionCodes(
 ): Promise<Array<Omit<RedemptionCodeDoc, "codeDigest">>> {
 	const limit = Math.min(Math.max(Math.floor(query.limit ?? 50), 1), 500)
 	const skip = Math.min(Math.max(Math.floor(query.skip ?? 0), 0), 1_000_000)
-	// Newest first; without a sort a fresh batch could land anywhere in the list.
-	const rows = await (await redemptionCodes()).find(codeFilter(query), { sort: { createdAt: -1 }, limit, skip })
+	// Newest first. A batch shares one time, so _id decides within it; without it
+	// MongoDB may put a code on two pages and leave another out.
+	const rows = await (await redemptionCodes()).find(codeFilter(query), { sort: { createdAt: -1, _id: 1 }, limit, skip })
 	return rows.map((row) => {
 		const { codeDigest: _digest, ...rest } = row
 		return rest
@@ -736,7 +742,8 @@ export async function servedModels(group?: string): Promise<string[]> {
 	const rows = await (await channels()).find({ status: "enabled" }, { limit: 200 })
 	const names = new Set<string>()
 	for (const row of rows) {
-		if (group && row.groups?.length && !row.groups.includes(group)) continue
+		// The same grant rule as routing: "*" is every group, an empty list none.
+		if (group && !row.groups?.includes(group) && !row.groups?.includes("*")) continue
 		for (const model of row.models ?? []) if (model && model !== "*") names.add(model)
 	}
 	return [...names].sort((left, right) => left.localeCompare(right)).slice(0, 500)

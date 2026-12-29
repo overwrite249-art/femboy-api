@@ -27,6 +27,7 @@ export async function listModelsForGroup(group: string): Promise<string[]> {
 	const enabled = await collection.find({ status: "enabled" })
 
 	const names = new Set<string>()
+	const catchAll = new Set<string>()
 	for (const channel of enabled) {
 		if (channel.autoDisabled === true) continue
 		// Same grant rule as routing (serves()): an empty group list offers the
@@ -34,15 +35,19 @@ export async function listModelsForGroup(group: string): Promise<string[]> {
 		// both backwards, so /v1/models disagreed with what actually routed.
 		const groups = Array.isArray(channel.groups) ? channel.groups : []
 		if (!groups.includes(group) && !groups.includes("*")) continue
-		for (const model of Array.isArray(channel.models) ? channel.models : []) {
+		const models = Array.isArray(channel.models) ? channel.models : []
+		if (models.length === 0 || models.includes("*")) catchAll.add(channel._id)
+		for (const model of models) {
 			if (typeof model === "string" && model !== "" && model !== "*") names.add(model)
 		}
 	}
 
 	// Aliases are usable names too, so a client that only reads /v1/models can
-	// still discover them.
-	const mappings = await (await modelMappings()).find({})
+	// still discover them. A channel is elected by the name that was asked for,
+	// so an alias it does not list itself works only on a catch-all channel.
+	const mappings = catchAll.size > 0 ? await (await modelMappings()).find({}) : []
 	for (const mapping of mappings) {
+		if (mapping.channelId && !catchAll.has(mapping.channelId)) continue
 		if (typeof mapping.from === "string" && mapping.from !== "") names.add(mapping.from)
 	}
 

@@ -3,7 +3,7 @@ import { useState } from "react"
 import type { FormEvent } from "react"
 import { Gift, KeyRound, LockKeyhole, Plus, RotateCw, Trash2 } from "lucide-react"
 import { Dialog, useConfirm, useToast } from "../../components/interface.tsx"
-import { tokenState } from "../../../lib/console/client-utils.ts"
+import { expiryFrom, keyState } from "../../../lib/console/client-utils.ts"
 import { api, messageOf } from "../api.ts"
 import { useSessionRefresh } from "../session-context.tsx"
 import {
@@ -105,7 +105,7 @@ export function AccountHome({ withPassword = false }: { withPassword?: boolean }
 				name: form.name,
 				...(form.capped ? { quota: form.cap } : {}),
 				allowedModels: splitList(form.models),
-				expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
+				expiresAt: expiryFrom(form.expiresAt, true),
 			})
 			setForm(null)
 			setSecret(created.key)
@@ -185,7 +185,7 @@ export function AccountHome({ withPassword = false }: { withPassword?: boolean }
 								{ key: "name", label: "Key", render: (key) => <><strong>{key.name}</strong><span className="hint mono">{key.masked}</span></> },
 								{ key: "models", label: "Models", render: (key) => <Chips items={key.allowedModels ?? []} empty="Any model" max={2} /> },
 								{ key: "spent", label: "Spent", render: (key) => <KeyBudget row={key} per={per} /> },
-								{ key: "state", label: "State", render: (key) => <><Pill tone={tokenState(key) === "expired" ? "warn" : statusTone(key.status)} dot>{tokenState(key) === "enabled" ? "on" : tokenState(key) === "disabled" ? "off" : "expired"}</Pill>{key.expiresAt ? <span className="hint">{tokenState(key) === "expired" ? "Expired" : "Until"} {formatDate(key.expiresAt)}</span> : null}</> },
+								{ key: "state", label: "State", render: (key) => <><Pill tone={keyState(key) === "expired" ? "warn" : statusTone(key.status)} dot>{keyState(key)}</Pill>{key.expiresAt ? <span className="hint">{keyState(key) === "expired" ? "Expired" : "Until"} {formatDate(key.expiresAt)}</span> : null}</> },
 								{ key: "do", label: "", plain: true, num: true, render: (key) => (
 									<div className="row-actions">
 										<button className="icon-btn" type="button" title="Replace key" aria-label={`Replace ${key.name}`} disabled={busy} onClick={() => rotate(key)}><RotateCw size={17} /></button>
@@ -198,7 +198,7 @@ export function AccountHome({ withPassword = false }: { withPassword?: boolean }
 						<Empty spot="key" cat="cream">
 							<h3>No keys yet</h3>
 							<p>{data.canCreateKeys ? "Create one for each app, so you can replace or remove it on its own." : "An administrator creates keys here. Ask them for one."}</p>
-							{data.canCreateKeys ? <button type="button" className="btn btn-primary" onClick={() => setForm(NEW_KEY)}><KeyRound size={16} />Create your first key</button> : null}
+							{data.canCreateKeys ? <button type="button" className="btn btn-primary" onClick={() => { setForm(NEW_KEY); setFormError("") }}><KeyRound size={16} />Create your first key</button> : null}
 						</Empty>
 					)}
 				</Panel>
@@ -255,7 +255,7 @@ export function AccountHome({ withPassword = false }: { withPassword?: boolean }
 							<ErrorNote message={formError} />
 							<div className="field">
 								<label htmlFor="own-name">What is it for?</label>
-								<input id="own-name" autoFocus required maxLength={120} placeholder="my-discord-bot" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+								<input id="own-name" data-autofocus required maxLength={120} placeholder="my-discord-bot" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
 							</div>
 							<label className="check">
 								<input type="checkbox" checked={form.capped} onChange={(event) => setForm({ ...form, capped: event.target.checked })} />

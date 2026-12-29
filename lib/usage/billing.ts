@@ -6,7 +6,7 @@
  *          + write5m     * cacheWrite5mRatio
  *          + write1h     * cacheWrite1hRatio
  *          + image       * imageRatio
- *          + completion  * completionRatio) * modelRatio * groupRatio
+ *          + textCompletion * completionRatio) * modelRatio * groupRatio
  *         + audioQuota
  *         + toolSurcharges
  *         + perCallQuota
@@ -14,7 +14,8 @@
  * where base = prompt - cached - write5m - write1h - image - audioPrompt,
  * clamped at zero. `promptTokens` is inclusive by the time it reaches here
  * (see `measure.ts`), so subtracting the itemised subsets leaves exactly the
- * tokens charged at full price.
+ * tokens charged at full price. Likewise textCompletion = completion -
+ * audioCompletion, because the provider's completion count contains the audio.
  *
  * Audio is added outside the model multiplier because audio is priced per
  * token in absolute terms rather than as a multiple of the text rate.
@@ -57,7 +58,8 @@ export function computeQuota(
 	model: string = pricing.model,
 ): QuotaBreakdown {
 	const ratio = clampNonNegative(pricing.modelRatio)
-	const group = clampNonNegative(groupRatio) || 1
+	// Zero is a real setting ("this group pays 0%"); only nonsense means full price.
+	const group = Number.isFinite(groupRatio) && groupRatio >= 0 ? groupRatio : 1
 
 	const prompt = clampNonNegative(usage.promptTokens)
 	const cached = clampNonNegative(usage.cachedTokens)
@@ -78,7 +80,7 @@ export function computeQuota(
 		write5m * pricing.cacheWrite5mRatio +
 		write1h * pricing.cacheWrite1hRatio +
 		image * pricing.imageRatio
-	const completionUnits = completion * pricing.completionRatio
+	const completionUnits = clampNonNegative(completion - audioCompletion) * pricing.completionRatio
 
 	const textQuota = (promptUnits + completionUnits) * ratio * group
 	const audioQuota =

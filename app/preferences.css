@@ -53,9 +53,12 @@
 
 /* ---------------------------------------------------------------- text size */
 
-:root[data-text="small"] body { zoom: 0.92; }
-:root[data-text="large"] body { zoom: 1.08; }
-:root[data-text="xlarge"] body { zoom: 1.17; }
+/* Zoom scales viewport units too, so anything that should fill the window
+   exactly divides by --zoom, or its last buttons end up below the edge. */
+:root[data-text="small"] { --zoom: 0.92; }
+:root[data-text="large"] { --zoom: 1.08; }
+:root[data-text="xlarge"] { --zoom: 1.17; }
+:root[data-text] body { zoom: var(--zoom, 1); }
 
 /* ------------------------------------------------------------------ density */
 

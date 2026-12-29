@@ -4,7 +4,7 @@ import type { FormEvent } from "react"
 import Link from "next/link"
 import { KeyRound, Minus, Plus, Trash2, UserPlus, Wallet } from "lucide-react"
 import { Dialog, useConfirm, useToast } from "../../components/interface.tsx"
-import { tokenState } from "../../../lib/console/client-utils.ts"
+import { keyState } from "../../../lib/console/client-utils.ts"
 import { api, messageOf } from "../api.ts"
 import { useSession, useSessionRefresh } from "../session-context.tsx"
 import {
@@ -66,14 +66,6 @@ export default function UsersPage() {
 	const [query, setQuery] = useParam("q")
 	const [sort, setSort] = useParam("sort", "newest")
 	const [open, setOpen] = useParam("open")
-	// Drop ?open= as well, or the same link would not open the panel twice.
-	const close = useCallback(() => {
-		setOpen("")
-		const url = new URL(window.location.href)
-		if (!url.searchParams.has("open")) return
-		url.searchParams.delete("open")
-		history.replaceState(null, "", url.pathname + url.search)
-	}, [setOpen])
 	const [role, setRole] = useState("all")
 	const [status, setStatus] = useState("all")
 	const [page, setPage] = useState(0)
@@ -100,6 +92,7 @@ export default function UsersPage() {
 		const hash = () => {
 			if (window.location.hash !== "#create") return
 			setCreating(BLANK)
+			setFormError("")
 			history.replaceState(null, "", window.location.pathname + window.location.search)
 		}
 		hash()
@@ -126,10 +119,19 @@ export default function UsersPage() {
 		void run(async () => {
 			const { password, quota, ...rest } = creating
 			const { user } = await api.post<{ user: User }>("/api/admin/users", { ...rest, quota: quota ?? 0 })
-			if (password) await api.post(`/api/admin/users/${user._id}/password`, { password })
+			// The account exists from here on, so the form must not stay open:
+			// sending it again could only answer "that username is taken".
 			setCreating(null)
-			notify(`${user.username} added.`)
 			setOpen(user._id)
+			if (password) {
+				try {
+					await api.post(`/api/admin/users/${user._id}/password`, { password })
+				} catch (cause) {
+					notify(`${user.username} was added, but without a password (${messageOf(cause).replace(/\.$/, "")}). Set one under Access.`, "bad")
+					return
+				}
+			}
+			notify(`${user.username} added.`)
 		}, setFormError)
 	}
 	function applyBulk(action: string, extra: Record<string, unknown> = {}) {
@@ -221,7 +223,7 @@ export default function UsersPage() {
 				key={open || "none"}
 				id={open}
 				per={per}
-				onClose={close}
+				onClose={() => setOpen("")}
 				onChanged={() => { list.reload(); if (open === session?.id) refreshSession() }}
 			/>
 
@@ -297,6 +299,17 @@ type OwnedKey = { _id: string; name: string; masked: string; status: string; exp
 type Row = { requestId: string; model: string; status: string; httpStatus: number; errorCode?: string; quota: number; createdAt: string }
 const TABS = [["balance", "Balance"], ["profile", "Profile"], ["access", "Access"], ["activity", "Activity"]] as const
 
+type Draft = { displayName: string; email: string; group: string; role: string; rpm: string; tpm: string }
+/** A limit of zero is the gateway default, so it shows as an empty field. */
+const toDraft = (user: User): Draft => ({
+	displayName: user.displayName ?? "",
+	email: user.email ?? "",
+	group: user.group,
+	role: user.role,
+	rpm: user.rpmLimit ? String(user.rpmLimit) : "",
+	tpm: user.tpmLimit ? String(user.tpmLimit) : "",
+})
+
 function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; onClose: () => void; onChanged: () => void }) {
 	const session = useSession()
 	const root = session?.role === "root"
@@ -304,7 +317,7 @@ function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; o
 	const notify = useToast()
 	const [tab, setTab] = useState<(typeof TABS)[number][0]>("balance")
 	const [user, setUser] = useState<User | null>(null)
-	const [draft, setDraft] = useState({ displayName: "", email: "", group: "", role: "", rpm: "", tpm: "" })
+	const [draft, setDraft] = useState<Draft>({ displayName: "", email: "", group: "", role: "", rpm: "", tpm: "" })
 	const [amount, setAmount] = useState<number | null>(null)
 	const [note, setNote] = useState("")
 	const [password, setPassword] = useState("")
@@ -315,7 +328,7 @@ function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; o
 
 	const accept = useCallback((value: User) => {
 		setUser(value)
-		setDraft({ displayName: value.displayName ?? "", email: value.email ?? "", group: value.group, role: value.role, rpm: value.rpmLimit ? String(value.rpmLimit) : "", tpm: value.tpmLimit ? String(value.tpmLimit) : "" })
+		setDraft(toDraft(value))
 	}, [])
 	useEffect(() => {
 		if (!id) return
@@ -330,13 +343,23 @@ function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; o
 	const allowed = Boolean(user && (root || user.role === "user"))
 	const locked = busy || !allowed || user?.status === "deleted"
 
-	async function run(action: () => Promise<{ user?: User } | void>, done: string) {
+	async function run(action: () => Promise<{ user?: User } | void>, done: string, saved = false) {
 		if (busy) return
 		setBusy(true)
 		setError("")
 		try {
 			const body = await action()
-			if (body?.user) accept(body.user)
+			if (body?.user && user && !saved) {
+				// Balance and on/off changes must not throw away what is typed
+				// under Profile and not saved yet.
+				const before = toDraft(user), after = toDraft(body.user)
+				setUser(body.user)
+				setDraft((current) => {
+					const next = { ...after }
+					for (const key of Object.keys(after) as Array<keyof Draft>) if (current[key] !== before[key]) next[key] = current[key]
+					return next
+				})
+			} else if (body?.user) accept(body.user)
 			onChanged()
 			if (done) notify(done)
 		} catch (cause) {
@@ -362,10 +385,11 @@ function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; o
 			displayName: draft.displayName,
 			email: draft.email,
 			group: draft.group,
-			rpmLimit: Number(draft.rpm || 0),
-			tpmLimit: Number(draft.tpm || 0),
+			// Empty means the gateway default, not a limit of nothing.
+			rpmLimit: draft.rpm === "" ? null : Number(draft.rpm),
+			tpmLimit: draft.tpm === "" ? null : Number(draft.tpm),
 			...(draft.role !== user.role ? { role: draft.role } : {}),
-		}), "Saved.")
+		}), "Saved.", true)
 	}
 	async function toggle(on: boolean) {
 		if (!user) return
@@ -379,7 +403,7 @@ function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; o
 		void run(async () => {
 			await api.post(`/api/admin/users/${user._id}/password`, { password })
 			setPassword("")
-			if (self) window.location.assign("/login?redirect=%2Fconsole%2Fusers")
+			if (self) window.location.assign("/login?redirect=%2Fconsole%2Fusers&changed=1")
 		}, "Password set. Their other sessions were signed out.")
 	}
 	async function remove() {
@@ -449,7 +473,7 @@ function UserSheet({ id, per, onClose, onChanged }: { id: string; per: number; o
 								{keys.loading && !keys.data ? <Loading rows={2} /> : keys.data?.tokens.length ? (
 									<ul className="mini-list">
 										{keys.data.tokens.map((key) => (
-											<li key={key._id}><KeyRound size={16} /><span><strong>{key.name}</strong><small className="mono">{key.masked}</small></span><Money quota={key.usedQuota} per={per} /><Pill tone={tokenState(key) === "expired" ? "warn" : statusTone(key.status)}>{tokenState(key) === "enabled" ? "on" : tokenState(key) === "disabled" ? "off" : "expired"}</Pill></li>
+											<li key={key._id}><KeyRound size={16} /><span><strong>{key.name}</strong><small className="mono">{key.masked}</small></span><Money quota={key.usedQuota} per={per} /><Pill tone={keyState(key) === "expired" ? "warn" : statusTone(key.status)}>{keyState(key)}</Pill></li>
 										))}
 									</ul>
 								) : <p className="hint">No keys. They cannot call the API yet.</p>}

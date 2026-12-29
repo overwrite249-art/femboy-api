@@ -23,7 +23,6 @@ import type { Dialect as RespondDialect } from "../http/respond.ts"
 import { asString, isPlainObject, readLimitedText, safeJsonParse, sanitizeParsed } from "../util/json.ts"
 import { normalizeOpenaiRequest } from "../transform/openai.ts"
 import type { NormalizedRequest } from "../transform/openai.ts"
-import { isOpenaiOnlyEndpoint } from "../transform/index.ts"
 import type { Dialect, Endpoint } from "../transform/index.ts"
 import { relay } from "./pipeline.ts"
 
@@ -51,7 +50,9 @@ function normalizeFor(options: RelayRouteOptions, raw: unknown): NormalizedReque
 				: raw
 		return normalizeOpenaiRequest(withDefault, {
 			chat: options.chat,
-			injectUsage: !isOpenaiOnlyEndpoint(options.endpoint),
+			// A chat option: the image and Responses endpoints report usage on
+			// their own and refuse the parameter.
+			injectUsage: options.endpoint === "chat" || options.endpoint === "completions",
 		})
 	}
 

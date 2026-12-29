@@ -12,7 +12,7 @@
  */
 
 import { errorResponse, jsonResponse } from "../http/respond.ts"
-import { forbidden, invalidRequest, notFound } from "../http/errors.ts"
+import { GatewayError, forbidden, invalidRequest, notFound } from "../http/errors.ts"
 import type { UserDoc } from "../db/types.ts"
 import { healthCheck, probeChannel } from "../cron/jobs.ts"
 import { systemHealth } from "./health.ts"
@@ -81,7 +81,7 @@ import { getToken } from "./store.ts"
 import { config } from "../config/env.ts"
 import { channels, tokens } from "../db/index.ts"
 import { builtinPrices } from "../pricing/index.ts"
-import { getSiteSettings, normalizeSiteSettings, updateSiteSettings } from "../site/settings.ts"
+import { getSiteSettings, normalizeSiteSettings, storedSiteSettings, updateSiteSettings } from "../site/settings.ts"
 
 function ok(body: unknown, context: AdminContext, status = 200): Response {
 	return jsonResponse(body as Record<string, unknown>, {
@@ -123,6 +123,21 @@ function assertNotSelf(context: AdminContext, id: string, patch: Record<string, 
 	if (patch.status !== undefined && patch.status !== "enabled") throw forbidden("you cannot disable or delete your own account")
 }
 
+/**
+ * The name at the end of an address. Next hands segments over already decoded;
+ * decoding again is harmless for almost every name, but "50%off" is not a valid
+ * escape and answered 500. Joined, because a proxy that decodes %2F turns
+ * openai/gpt-4o into two segments, and the row called "openai" was deleted.
+ */
+function nameFrom(segments: string[]): string {
+	const name = segments.slice(1).join("/")
+	try {
+		return decodeURIComponent(name)
+	} catch {
+		return name
+	}
+}
+
 const MAX_BULK = 200
 
 /** The same change for several accounts. Reports per account; never all-or-nothing. */
@@ -138,6 +153,8 @@ async function bulkUsers(context: AdminContext, body: Record<string, unknown>): 
 	if (action !== "credit" && Object.keys(patch).length === 0) {
 		throw invalidRequest("action must be enable, disable, group or credit", "action")
 	}
+	// Without this every account was reported as updated and none was.
+	if (action === "group" && (typeof body.group !== "string" || !body.group.trim())) throw invalidRequest("group is required", "group")
 	const failed: Array<{ id: string; message: string }> = []
 	let done = 0
 	for (const id of ids) {
@@ -152,7 +169,8 @@ async function bulkUsers(context: AdminContext, body: Record<string, unknown>): 
 			})
 			done += 1
 		} catch (error) {
-			failed.push({ id, message: error instanceof Error ? error.message : "failed" })
+			// Anything unexpected becomes a generic message, as in every other reply.
+			failed.push({ id, message: GatewayError.from(error).message })
 		}
 	}
 	return { done, failed }
@@ -226,8 +244,8 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 						return ok({ token }, context)
 					}
 					if (!fourth && method === "DELETE") {
-						await deleteOwnKey(context, third)
-						await audit(context, "token.delete", "token", third, { own: true })
+						const { name } = await deleteOwnKey(context, third)
+						await audit(context, "token.delete", "token", third, { own: true, name })
 						return ok({ deleted: true }, context)
 					}
 				}
@@ -270,7 +288,11 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 				if (!second && method === "POST") {
 					assertCanManageUser(context, undefined, body.role)
 					const user = await createUser(body)
-					await audit(context, "user.create", "user", user._id, { username: user.username })
+					await audit(context, "user.create", "user", user._id, {
+						username: user.username,
+						...(user.role !== "user" ? { role: user.role } : {}),
+						...(user.quota ? { quota: user.quota } : {}),
+					})
 					return ok({ user: userView(user) }, context, 201)
 				}
 				if (second && third === "password" && method === "POST") {
@@ -317,19 +339,21 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 					await audit(context, "token.rotate", "token", second)
 					return ok({ token: rotated.token, key: rotated.key }, context)
 				}
-				if (second && method === "GET") {
+				if (second && !third && method === "GET") {
 					return ok({ token: tokenView(await getToken(second)) }, context)
 				}
-				if (second && (method === "PATCH" || method === "PUT")) {
+				if (second && !third && (method === "PATCH" || method === "PUT")) {
 					assertCanManageUser(context, await getUser((await getToken(second)).userId))
 					const token = await updateToken(second, body)
 					await audit(context, "token.update", "token", second, body)
 					return ok({ token }, context)
 				}
-				if (second && method === "DELETE") {
-					assertCanManageUser(context, await getUser((await getToken(second)).userId))
+				if (second && !third && method === "DELETE") {
+					const token = await getToken(second)
+					assertCanManageUser(context, await getUser(token.userId))
 					await deleteToken(second)
-					await audit(context, "token.delete", "token", second)
+					// Nothing else can still name it once the row is gone.
+					await audit(context, "token.delete", "token", second, { name: token.name })
 					return ok({ deleted: true }, context)
 				}
 				break
@@ -373,14 +397,15 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 					await audit(context, "channel.keys.replace", "channel", second, { count })
 					return ok({ keyCount: count }, context)
 				}
-				if (second && (method === "PATCH" || method === "PUT")) {
+				if (second && !third && (method === "PATCH" || method === "PUT")) {
 					const channel = await updateChannel(second, body)
 					await audit(context, "channel.update", "channel", second, body)
 					return ok({ channel }, context)
 				}
-				if (second && method === "DELETE") {
+				if (second && !third && method === "DELETE") {
+					const { name } = await getChannel(second)
 					await deleteChannel(second)
-					await audit(context, "channel.delete", "channel", second)
+					await audit(context, "channel.delete", "channel", second, { name })
 					return ok({ deleted: true }, context)
 				}
 				break
@@ -397,8 +422,8 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 					return ok({ pricing: row }, context)
 				}
 				if (second && method === "DELETE") {
-					await deletePricing(decodeURIComponent(second))
-					await audit(context, "pricing.delete", "pricing", second)
+					await deletePricing(nameFrom(segments))
+					await audit(context, "pricing.delete", "pricing", nameFrom(segments))
 					return ok({ deleted: true }, context)
 				}
 				break
@@ -413,8 +438,8 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 					return ok({ mapping: row }, context)
 				}
 				if (second && method === "DELETE") {
-					await deleteMapping(decodeURIComponent(second))
-					await audit(context, "mapping.delete", "mapping", second)
+					await deleteMapping(nameFrom(segments))
+					await audit(context, "mapping.delete", "mapping", nameFrom(segments))
 					return ok({ deleted: true }, context)
 				}
 				break
@@ -424,8 +449,8 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 			case "group-ratios": {
 				if (method === "GET") return ok({ groupRatios: await listGroupRatios() }, context)
 				if (second && method === "DELETE") {
-					await deleteGroupRatio(decodeURIComponent(second))
-					await audit(context, "groupRatio.delete", "groupRatio", second)
+					await deleteGroupRatio(nameFrom(segments))
+					await audit(context, "groupRatio.delete", "groupRatio", nameFrom(segments))
 					return ok({ deleted: true }, context)
 				}
 				if (method === "POST" || method === "PUT") {
@@ -453,12 +478,14 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 					return ok({ revoked }, context)
 				}
 				if (method === "POST") {
-					const expiresAt = body.expiresAt ? new Date(String(body.expiresAt)) : null
+					// Dropping a date that cannot be read made codes that never expire.
+					const expiresAt = body.expiresAt === undefined || body.expiresAt === null || body.expiresAt === "" ? null : new Date(String(body.expiresAt))
+					if (expiresAt && Number.isNaN(expiresAt.getTime())) throw invalidRequest("the expiry is not a valid date", "expiresAt")
 					const batch = await createRedemptionBatch({
 						count: Number(body.count ?? 1),
 						quota: Number(body.quota ?? 0),
 						createdBy: context.userId,
-						expiresAt: expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt : null,
+						expiresAt,
 					})
 					await audit(context, "redemption.create", "redemption", batch.batchId, {
 						count: batch.codes.length,
@@ -533,15 +560,20 @@ export async function handleAdminRequest(req: Request, segments: string[]): Prom
 				if (method === "PUT" || method === "PATCH" || method === "POST") {
 					// Who may sign up, their starting balance and maintenance mode
 					// change who can use the gateway; only root changes those.
-					const before = await getSiteSettings()
+					// Compared with what is stored, not with this instance's cached
+					// copy: a form opened before root's change would match the cache
+					// and put the old values back.
+					const before = await storedSiteSettings()
 					const next = normalizeSiteSettings(body, before, true)
 					if (context.role !== "root" &&
 						(JSON.stringify(next.access) !== JSON.stringify(before.access) ||
 							JSON.stringify(next.maintenance) !== JSON.stringify(before.maintenance))) {
 						throw forbidden("only root can change access and maintenance settings")
 					}
-					const saved = await updateSiteSettings(body)
-					await audit(context, "site.update", "setting", "site", { sections: Object.keys(body).slice(0, 10) })
+					const saved = await updateSiteSettings(context.role === "root" ? body : { ...body, access: undefined, maintenance: undefined })
+					// The page sends the whole form, so the body names every section.
+					const sections = (Object.keys(saved) as Array<keyof typeof saved>).filter((key) => JSON.stringify(saved[key]) !== JSON.stringify(before[key]))
+					await audit(context, "site.update", "setting", "site", { sections })
 					return ok({ site: saved }, context)
 				}
 				break

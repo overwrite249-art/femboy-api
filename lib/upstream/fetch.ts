@@ -17,7 +17,7 @@
  */
 
 import { config } from "../config/env.ts"
-import { malformedUpstreamBody, ssrfBlocked, upstreamTimeout } from "../http/errors.ts"
+import { malformedUpstreamBody, ssrfBlocked, upstreamTimeout, upstreamUnreachable } from "../http/errors.ts"
 import { assertRedirectAllowed, assertUpstreamUrlAllowed } from "./ssrf.ts"
 import { createPinnedDispatcher } from "./dispatcher.ts"
 
@@ -40,6 +40,15 @@ export type GuardStreamOptions = {
 	maxBytes: number
 	idleMs: number
 	onClose?: () => void
+}
+
+/**
+ * fetch reports every network failure as a TypeError with the real reason in
+ * `cause`. Left as it is, that reads as a bug in the gateway: a 500 that no
+ * other channel is tried for.
+ */
+function networkError(error: unknown): unknown {
+	return error instanceof TypeError && error.cause ? upstreamUnreachable(error) : error
 }
 
 /**
@@ -101,7 +110,7 @@ export function guardStream(
 			} catch (error) {
 				void reader.cancel().catch(() => undefined)
 				finish()
-				controller.error(error)
+				controller.error(networkError(error))
 			} finally {
 				if (timer) clearTimeout(timer)
 			}
@@ -206,7 +215,7 @@ export async function upstreamFetch(
 			cleanup()
 			if (clientSignal?.aborted) throw error
 			if (controller.signal.aborted) throw upstreamTimeout("upstream headers timed out")
-			throw error
+			throw networkError(error)
 		} finally {
 			if (headerTimer) clearTimeout(headerTimer)
 		}

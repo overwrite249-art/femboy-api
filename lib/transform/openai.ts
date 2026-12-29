@@ -18,6 +18,7 @@
 
 import { invalidRequest } from "../http/errors.ts"
 import { asArray, asNumber, asRecord, asString, isPlainObject, sanitizeParsed } from "../util/json.ts"
+import type { JsonParseOptions } from "../util/json.ts"
 import { parseSseData, SSE_DONE } from "./sse.ts"
 import type { SseEvent } from "./sse.ts"
 
@@ -79,13 +80,20 @@ export function normalizeOpenaiRequest(
 }
 
 /** Rewrites the model name on a buffered response so the client sees its own. */
-export function openaiResponsePassthrough(body: unknown, requestedModel?: string): Record<string, unknown> {
-	const input = sanitizeParsed(asRecord(body))
+export function openaiResponsePassthrough(
+	body: unknown,
+	requestedModel?: string,
+	limits: JsonParseOptions = {},
+): Record<string, unknown> {
+	const input = sanitizeParsed(asRecord(body), limits)
 	if (requestedModel) input.model = requestedModel
 	return input
 }
 
-/** Usage in OpenAI shape, defaulted so a missing block reads as zeros. */
+/**
+ * Usage in OpenAI shape, defaulted so a missing block reads as zeros. Other
+ * details are kept: audio and image tokens have prices of their own.
+ */
 export function usageFromOpenai(raw: unknown): Record<string, unknown> {
 	const usage = asRecord(raw)
 	const prompt = asNumber(usage.prompt_tokens)
@@ -95,9 +103,11 @@ export function usageFromOpenai(raw: unknown): Record<string, unknown> {
 		completion_tokens: completion,
 		total_tokens: asNumber(usage.total_tokens) || prompt + completion,
 		prompt_tokens_details: {
+			...asRecord(usage.prompt_tokens_details),
 			cached_tokens: asNumber(asRecord(usage.prompt_tokens_details).cached_tokens),
 		},
 		completion_tokens_details: {
+			...asRecord(usage.completion_tokens_details),
 			reasoning_tokens: asNumber(asRecord(usage.completion_tokens_details).reasoning_tokens),
 		},
 	}
@@ -106,6 +116,8 @@ export function usageFromOpenai(raw: unknown): Record<string, unknown> {
 export type OpenaiStreamTranslator = {
 	handle: (event: SseEvent) => Array<Record<string, unknown>>
 	usage: () => Record<string, unknown>
+	/** Calls of tools the provider ran itself, which are priced separately. */
+	toolCalls?: () => Record<string, number>
 	done: () => boolean
 }
 
@@ -134,7 +146,11 @@ export function createOpenaiStreamTranslator(options: {
 			if (!isPlainObject(payload)) return []
 
 			if (payload.usage !== undefined && payload.usage !== null) {
-				usage = usageFromOpenai(payload.usage)
+				// Image streams count in the Responses API's terms.
+				const reported = asRecord(payload.usage)
+				usage = reported.input_tokens !== undefined && reported.prompt_tokens === undefined
+					? reported
+					: usageFromOpenai(reported)
 			}
 
 			payload.model = options.model
@@ -162,6 +178,30 @@ export function createOpenaiStreamTranslator(options: {
 	}
 }
 
+/** Output items of tools the provider runs itself, by the name they are priced under. */
+const PROVIDER_TOOLS: Record<string, string> = {
+	web_search_call: "web_search",
+	file_search_call: "file_search",
+	image_generation_call: "image_generation",
+}
+
+/**
+ * Provider-run tool calls among the output items of a Responses API reply.
+ * They are priced per call and usage does not mention them. Opening a page
+ * that a search found, or searching inside it, is not charged for.
+ */
+export function toolCallsFromResponses(output: unknown): Record<string, number> {
+	const calls: Record<string, number> = {}
+	for (const raw of asArray(output)) {
+		const item = asRecord(raw)
+		const tool = PROVIDER_TOOLS[asString(item.type)]
+		const action = asString(asRecord(item.action).type)
+		if (!tool || item.status === "failed" || (tool === "web_search" && action !== "" && action !== "search")) continue
+		calls[tool] = (calls[tool] ?? 0) + 1
+	}
+	return calls
+}
+
 /**
  * Responses API stream handling.
  *
@@ -175,6 +215,7 @@ export function createOpenaiStreamTranslator(options: {
 export function createResponsesStreamTranslator(options: { model: string }): OpenaiStreamTranslator {
 	let finished = false
 	let usage: Record<string, unknown> = {}
+	const calls: Record<string, number> = {}
 
 	return {
 		handle(event: SseEvent): Array<Record<string, unknown>> {
@@ -187,6 +228,12 @@ export function createResponsesStreamTranslator(options: { model: string }): Ope
 
 			const type = asString(payload.type) || asString(event.event)
 			if (type !== "" && payload.type === undefined) payload.type = type
+
+			if (type === "response.output_item.done") {
+				for (const [tool, count] of Object.entries(toolCallsFromResponses([payload.item]))) {
+					calls[tool] = (calls[tool] ?? 0) + count
+				}
+			}
 
 			const response = asRecord(payload.response)
 			if (isPlainObject(payload.response)) {
@@ -207,6 +254,8 @@ export function createResponsesStreamTranslator(options: { model: string }): Ope
 		usage(): Record<string, unknown> {
 			return usage
 		},
+
+		toolCalls: () => calls,
 
 		done(): boolean {
 			return finished
