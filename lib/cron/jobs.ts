@@ -72,6 +72,8 @@ export async function rollupUsage(): Promise<Record<string, unknown>> {
 	return { ...drained, accounts: accounts.size, requests, errors, quota }
 }
 
+const SETTLEMENT_BATCH = 50
+
 /**
  * Recomputes each account's spend from the ledger.
  *
@@ -81,7 +83,15 @@ export async function rollupUsage(): Promise<Record<string, unknown>> {
  * themselves, are treated as the truth and the counter is corrected to match.
  */
 export async function reconcileQuota(): Promise<Record<string, unknown>> {
-	const replayed = await flushQuotaSettlements(500)
+	// Small batches, each acknowledged under its own lease. Five hundred at once
+	// outlasted the lease on a distant database, so nothing was ever taken off
+	// the queue and every run started over with the same entries.
+	let replayed = 0
+	for (let pass = 0; pass < 10; pass++) {
+		const moved = await flushQuotaSettlements(SETTLEMENT_BATCH)
+		replayed += moved
+		if (moved < SETTLEMENT_BATCH) break
+	}
 	const collection = await quotaJournal()
 	const filter = { state: "pending", expiresAt: { $lte: new Date() } }
 	const pendingReview = await collection.countDocuments(filter)

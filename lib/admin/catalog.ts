@@ -228,12 +228,12 @@ function codeDigestFor(code: string): Promise<string> {
 }
 
 export async function createRedemptionBatch(input: {
-	count: number
-	quota: number
+	count: unknown
+	quota: unknown
 	createdBy: string
 	expiresAt?: Date | null
 }): Promise<{ batchId: string; codes: string[] }> {
-	const count = Math.min(Math.max(Math.floor(input.count), 1), MAX_BATCH)
+	const count = Math.min(Math.max(Math.floor(positive(input.count, "count")), 1), MAX_BATCH)
 	const quota = quotaAmount(positive(input.quota, "quota"))
 	const batchId = randomHex(8)
 	const docs: RedemptionCodeDoc[] = []
@@ -442,6 +442,26 @@ export type UsageSummary = {
 	byChannel: Record<string, { requests: number; errors: number; quota: number }>
 }
 
+const ROLLUP_PAGE = 100_000
+
+/**
+ * A month's rollup rows. One read used to be capped, and a busy month's totals
+ * came out too low without a word. A full page may end in the middle of an
+ * hour, so that hour is read again with the next page.
+ */
+async function monthRollups(month: string, filter: Record<string, unknown>): Promise<UsageRollupDoc[]> {
+	const { from, to } = rollupRange(month)
+	const collection = await usageRollups()
+	const out: UsageRollupDoc[] = []
+	for (let start = from; ;) {
+		const rows = await collection.find({ ...filter, bucket: { $gte: start, $lt: to } }, { sort: { bucket: 1 }, limit: ROLLUP_PAGE })
+		const last = rows.at(-1)?.bucket
+		if (rows.length < ROLLUP_PAGE || !last || last === rows[0].bucket) return out.concat(rows)
+		for (const row of rows) if (row.bucket !== last) out.push(row)
+		start = last
+	}
+}
+
 /**
  * Summarises the rollup collection. The driver here has no aggregation
  * pipeline, so the arithmetic happens in process -- which is fine, because the
@@ -456,11 +476,7 @@ export async function usageSummary(
 	// summary read zero. Query the month's hour range directly instead of
 	// scanning an unsorted, capped page of every rollup ever written.
 	if (!/^\d{4}(0[1-9]|1[0-2])$/.test(bucketPrefix)) throw invalidRequest("bucket must be a month like 202612", "bucket")
-	const { from, to } = rollupRange(bucketPrefix)
-	const rows = await (await usageRollups()).find(
-		{ bucket: { $gte: from, $lt: to }, ...(userId ? { scope: "user", key: userId } : { scope: { $in: ["user", "model", "channel"] } }) },
-		{ limit: 100_000 },
-	)
+	const rows = await monthRollups(bucketPrefix, userId ? { scope: "user", key: userId } : { scope: { $in: ["user", "model", "channel"] } })
 	const summary: UsageSummary = {
 		bucketPrefix,
 		requests: 0,
@@ -478,7 +494,7 @@ export async function usageSummary(
 	const days = new Map(summary.daily.map((entry) => [entry.day, entry]))
 	const byUser = new Map<string, { requests: number; quota: number }>()
 	const byModel = new Map<string, { requests: number; quota: number }>()
-	for (const row of rows as UsageRollupDoc[]) {
+	for (const row of rows) {
 		if (row.scope === "model") {
 			const entry = byModel.get(row.key) ?? { requests: 0, quota: 0 }
 			entry.requests += row.requests
@@ -525,10 +541,9 @@ export async function usageSummary(
 
 /** This month's totals per channel, without reading everyone's rollups. */
 export async function channelMonth(): Promise<UsageSummary["byChannel"]> {
-	const { from, to } = rollupRange(monthBucket())
-	const rows = await (await usageRollups()).find({ scope: "channel", bucket: { $gte: from, $lt: to } }, { limit: 100_000 })
+	const rows = await monthRollups(monthBucket(), { scope: "channel" })
 	const totals: UsageSummary["byChannel"] = {}
-	for (const row of rows as UsageRollupDoc[]) {
+	for (const row of rows) {
 		const entry = (totals[row.key] ??= { requests: 0, errors: 0, quota: 0 })
 		entry.requests += row.requests
 		entry.errors += row.errors
@@ -713,7 +728,7 @@ export async function attentionList(now = new Date()): Promise<Attention[]> {
 			const soon = new Date(now.getTime() + 7 * 86_400_000)
 			const count = await (await tokens()).countDocuments({ status: "enabled", expiresAt: { $gt: now, $lte: soon } })
 			return count
-				? [{ id: "expiring", tone: "info", title: `${plural(count, "key")} ${count === 1 ? "expires" : "expire"} within a week`, detail: "Extend them, or let them lapse.", href: "/console/tokens" }]
+				? [{ id: "expiring", tone: "info", title: `${plural(count, "key")} ${count === 1 ? "expires" : "expire"} within a week`, detail: count === 1 ? "Extend it, or let it lapse." : "Extend them, or let them lapse.", href: "/console/tokens" }]
 				: []
 		},
 		async () => {

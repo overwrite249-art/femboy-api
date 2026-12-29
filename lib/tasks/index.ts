@@ -217,7 +217,11 @@ export function mjTaskView(doc: TaskDoc): Record<string, unknown> {
 	}
 }
 
-const ID_FIELDS = ["result", "task_id", "taskId", "id", "job_id", "jobId", "request_id"]
+/**
+ * A Dify run comes first: its reply has a task_id too, but that one only stops
+ * the run, and asking for the result by it finds nothing.
+ */
+const ID_FIELDS = ["workflow_run_id", "result", "task_id", "taskId", "id", "job_id", "jobId", "request_id"]
 
 /** Finds whatever the provider called its job id, without trusting the shape. */
 export function extractUpstreamTaskId(value: unknown, depth = 0): string {
@@ -228,6 +232,9 @@ export function extractUpstreamTaskId(value: unknown, depth = 0): string {
 		if (typeof found === "string" && found.length > 0) return found
 		if (typeof found === "number" && Number.isFinite(found)) return String(found)
 	}
+	// Suno's submit reply is { code, message, data: "<id>" }. A word such as
+	// "completed" in the same place is not an id.
+	if (typeof record.data === "string" && /^(?=.*\d)[\w-]{8,}$/.test(record.data)) return record.data
 	for (const nested of ["data", "result", "task", "output"]) {
 		const child = record[nested]
 		if (child && typeof child === "object") {

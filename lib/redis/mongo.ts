@@ -49,13 +49,19 @@ type KeyDoc = {
 }
 type ListItem = { _id: string; key: string; generation: string; position: number; value: string; expiresAt: Date | null }
 
+/** The arguments were refused before anything was read or written. */
+export class InvalidCommandError extends Error {}
+
 function integer(value: string | undefined): number {
 	const parsed = Number(value)
 	if (value === undefined || !Number.isSafeInteger(parsed)) throw new Error("invalid coordination integer")
 	return parsed
 }
+function tooLarge(value: unknown): boolean {
+	return Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_VALUE_BYTES
+}
 function bounded(value: unknown): void {
-	if (Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_VALUE_BYTES) {
+	if (tooLarge(value)) {
 		throw new Error("coordination value exceeds the safe size limit")
 	}
 }
@@ -93,15 +99,15 @@ class TransactionCommands {
 	}
 
 	async command(args: Array<string | number>): Promise<unknown> {
-		if (!args.length || args.length > 4096) throw new Error("invalid coordination command")
-		bounded(args)
+		if (!args.length || args.length > 4096) throw new InvalidCommandError("invalid coordination command")
+		if (tooLarge(args)) throw new InvalidCommandError("coordination command exceeds the safe size limit")
 		const a = args.map(String)
 		const verb = a[0].toUpperCase()
 		if (verb === "PING") {
 			await this.db.collection<KeyDoc>(COORDINATION_KEYS).findOne({ _id: "__health_probe__" })
 			return "PONG"
 		}
-		if (a[1] === undefined || a[1].length > 512) throw new Error("invalid coordination key")
+		if (a[1] === undefined || a[1].length > 512) throw new InvalidCommandError("invalid coordination key")
 		if (verb === "DEL" || verb === "EXISTS") {
 			let found = 0
 			for (const key of new Set(a.slice(1))) {

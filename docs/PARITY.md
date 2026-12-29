@@ -79,7 +79,7 @@ Two behaviours worth knowing:
 | Surface | Status |
 | --- | --- |
 | `POST /v1beta/models/{model}:generateContent` | Identical |
-| `POST /v1beta/models/{model}:streamGenerateContent` | Identical |
+| `POST /v1beta/models/{model}:streamGenerateContent` | Identical. Events with `alt=sse`, one JSON array without it, as Google does |
 | `POST /v1beta/models/{model}:countTokens` | Identical |
 | `POST /v1beta/models/{model}:embedContent` | Identical |
 | `POST /v1beta/models/{model}:batchEmbedContents` | Identical |

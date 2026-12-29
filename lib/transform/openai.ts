@@ -161,9 +161,12 @@ export function createOpenaiStreamTranslator(options: {
 			}
 
 			// The usage-only frame carries no choices. Suppress it when the
-			// client never asked for usage.
-			if (choices.length === 0 && payload.usage !== undefined && options.suppressUsageFrame) {
-				return []
+			// client never asked for usage. The same option puts "usage": null on
+			// every other frame, including Azure's opening one, which has no
+			// choices either but does carry the verdict on the prompt.
+			if (options.suppressUsageFrame) {
+				if (payload.usage === null) delete payload.usage
+				if (choices.length === 0 && payload.usage !== undefined) return []
 			}
 			return [payload]
 		},

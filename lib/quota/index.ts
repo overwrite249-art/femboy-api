@@ -193,7 +193,7 @@ export async function releaseQuota(identity: Identity, requestId: string): Promi
 	} catch (error) {
 		if (!GatewayError.is(error) || error.status !== 503) throw error
 		await redisCommand(["RPUSH", K.quotaSettlementBuffer(), JSON.stringify({
-			requestId, userId: identity.userId, tokenId: identity.tokenId, actual: 0,
+			requestId, userId: identity.userId, tokenId: identity.tokenId, actual: 0, kind: "release",
 		})])
 		return { released: false, refunded: 0 }
 	}
@@ -210,7 +210,7 @@ export async function finalizeQuota(identity: Identity, requestId: string, actua
 		// The durable hold already exists. Preserve the measured settlement in
 		// the independent shared store for replay after Mongo recovers.
 		await redisCommand(["RPUSH", K.quotaSettlementBuffer(), JSON.stringify({
-			requestId, userId: identity.userId, tokenId: identity.tokenId, actual,
+			requestId, userId: identity.userId, tokenId: identity.tokenId, actual, kind: "settle",
 		})])
 		return { applied: false, remaining: 0 }
 	}
@@ -229,9 +229,13 @@ export async function flushQuotaSettlements(limit = 100): Promise<number> {
 		const raw = await redisCommand(["LRANGE", K.quotaSettlementBuffer(), 0, Math.max(1, Math.min(1000, limit)) - 1])
 		if (!Array.isArray(raw) || !raw.length) return 0
 		for (const item of raw) {
-			const entry = JSON.parse(String(item)) as { requestId: string; userId: string; tokenId: string; actual: number }
+			const entry = JSON.parse(String(item)) as {
+				requestId: string; userId: string; tokenId: string; actual: number; kind?: "settle" | "release"
+			}
 			if (!entry.requestId || !entry.userId || !entry.tokenId) throw ledgerUnavailable()
-			await complete(entry, entry.requestId, entry.actual, entry.actual === 0 ? "release" : "settle")
+			// A served request can cost nothing. Entries queued before the kind was
+			// stored are told apart by the amount, as they always were.
+			await complete(entry, entry.requestId, entry.actual, entry.kind ?? (entry.actual === 0 ? "release" : "settle"))
 		}
 		await runScript("ackUsage", [K.quotaSettlementBuffer(), lock], [owner, raw.length])
 		return raw.length

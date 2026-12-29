@@ -56,7 +56,16 @@ export function finishReasonFromAnthropic(stopReason: unknown): string | null {
 	}
 }
 
-export function stopReasonFromOpenai(finishReason: unknown): string {
+/**
+ * @param reply what the message holds besides text. OpenAI says "stop" for a
+ *   call of the function that tool_choice named, and for a refusal it puts in a
+ *   field of its own; Anthropic has a stop reason for each, and clients run
+ *   their tools by it.
+ */
+export function stopReasonFromOpenai(
+	finishReason: unknown,
+	reply: { toolCall?: boolean; refusal?: boolean } = {},
+): string {
 	switch (asString(finishReason)) {
 		case "length":
 			return "max_tokens"
@@ -66,7 +75,8 @@ export function stopReasonFromOpenai(finishReason: unknown): string {
 		case "content_filter":
 			return "refusal"
 		default:
-			return "end_turn"
+			if (reply.toolCall) return "tool_use"
+			return reply.refusal ? "refusal" : "end_turn"
 	}
 }
 
@@ -521,6 +531,12 @@ export function anthropicToOpenaiRequest(body: unknown): Record<string, unknown>
 			}
 		})
 	}
+	// Anthropic's structured output is always strict.
+	const format = asRecord(asRecord(input.output_config).format)
+	if (format.type === "json_schema" && isPlainObject(format.schema)) {
+		out.response_format = { type: "json_schema", json_schema: { name: "response", strict: true, schema: format.schema } }
+	}
+
 	const choice = toolChoiceToOpenai(input.tool_choice)
 	if (choice !== undefined) out.tool_choice = choice
 	if (tools.length > 0 && asRecord(input.tool_choice).disable_parallel_tool_use === true) {
@@ -537,9 +553,12 @@ export function openaiToAnthropicResponse(body: unknown, requestedModel?: string
 	const message = asRecord(choice.message)
 
 	const content: Array<Record<string, unknown>> = []
-	const text = asString(message.content)
+	// A refusal comes in a field of its own, with the content left empty.
+	const refusal = asString(message.refusal)
+	const text = asString(message.content) || refusal
 	if (text !== "") content.push({ type: "text", text })
-	for (const rawCall of asArray(message.tool_calls)) {
+	const toolCalls = asArray(message.tool_calls)
+	for (const rawCall of toolCalls) {
 		const call = asRecord(rawCall)
 		const fn = asRecord(call.function)
 		content.push({
@@ -559,7 +578,7 @@ export function openaiToAnthropicResponse(body: unknown, requestedModel?: string
 		role: "assistant",
 		model: requestedModel || asString(input.model),
 		content,
-		stop_reason: stopReasonFromOpenai(choice.finish_reason),
+		stop_reason: stopReasonFromOpenai(choice.finish_reason, { toolCall: toolCalls.length > 0, refusal: refusal !== "" }),
 		stop_sequence: null,
 		usage: {
 			// Back out the cached portion: Anthropic's input_tokens excludes it.
@@ -699,13 +718,10 @@ export function createAnthropicStreamTranslator(options: {
 					}
 					// Newer API versions report final, cumulative input and cache
 					// counts here too; prefer them over the message_start figures.
-					if (usage.input_tokens !== undefined) promptTokens = asNumber(usage.input_tokens)
-					if (usage.cache_read_input_tokens !== undefined) {
-						cachedTokens = asNumber(usage.cache_read_input_tokens)
-					}
-					if (usage.cache_creation_input_tokens !== undefined) {
-						cacheWriteTokens = asNumber(usage.cache_creation_input_tokens)
-					}
+					// All three may be null, which is not a count of zero.
+					promptTokens = asNumber(usage.input_tokens, promptTokens)
+					cachedTokens = asNumber(usage.cache_read_input_tokens, cachedTokens)
+					cacheWriteTokens = asNumber(usage.cache_creation_input_tokens, cacheWriteTokens)
 					for (const [key, value] of Object.entries(anthropicUsageRecord(usage))) {
 						if (value !== null) raw[key] = value
 					}

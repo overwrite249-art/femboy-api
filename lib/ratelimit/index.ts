@@ -110,7 +110,9 @@ export async function enforceRequestLimits(identity: Identity, ipHash: string): 
 	}
 
 	// The per-user bucket stops one account spreading a flood across many keys.
-	const userLimit = Math.max(tokenLimit, config.defaultRpm)
+	// A limit set on the account is that ceiling, also when it is below the
+	// default: ten a minute used to mean ten for each key, up to the default.
+	const userLimit = identity.accountRpmLimit || Math.max(tokenLimit, config.defaultRpm)
 	const userBucket = await consumeBucket(K.rpm("user", identity.userId), userLimit)
 	if (!userBucket.allowed) {
 		throw rateLimited(`request rate limit exceeded for this account (${userLimit}/min)`, retryAfterFor(userLimit))

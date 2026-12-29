@@ -37,6 +37,7 @@ export type ClientFramer = {
 
 type Delta = {
 	content: string
+	refusal: string
 	reasoning: string
 	toolCalls: Array<Record<string, unknown>>
 	finishReason: string
@@ -47,6 +48,7 @@ function readDelta(chunk: Record<string, unknown>): Delta {
 	const delta = asRecord(choice.delta)
 	return {
 		content: asString(delta.content),
+		refusal: asString(delta.refusal),
 		reasoning: asString(delta.reasoning_content),
 		toolCalls: asArray(delta.tool_calls).map((call) => asRecord(call)),
 		finishReason: asString(choice.finish_reason),
@@ -110,6 +112,7 @@ function responsesFramer(): ClientFramer {
  */
 function geminiFramer(): ClientFramer {
 	let sawFinish = false
+	let refused = false
 	const pendingCalls: Array<StreamedCall & { name: string; args: string }> = []
 
 	function takeCalls(): Array<Record<string, unknown>> {
@@ -129,10 +132,14 @@ function geminiFramer(): ClientFramer {
 		start: () => "",
 
 		chunk: (chunk) => {
-			const { content, reasoning, toolCalls, finishReason } = readDelta(chunk)
+			const { content, refusal, reasoning, toolCalls, finishReason } = readDelta(chunk)
 			const parts: Array<Record<string, unknown>> = []
 			if (reasoning !== "") parts.push({ text: reasoning, thought: true })
 			if (content !== "") parts.push({ text: content })
+			if (refusal !== "") {
+				refused = true
+				parts.push({ text: refusal })
+			}
 			for (const call of toolCalls) {
 				const fn = asRecord(call.function)
 				let pending = findCall(pendingCalls, call)
@@ -152,7 +159,7 @@ function geminiFramer(): ClientFramer {
 				index: 0,
 			}
 			if (finishReason !== "") {
-				candidate.finishReason = finishReasonToGemini(finishReason)
+				candidate.finishReason = refused ? "SAFETY" : finishReasonToGemini(finishReason)
 				sawFinish = true
 			}
 			return formatSse({ data: JSON.stringify({ candidates: [candidate] }) })
@@ -199,6 +206,7 @@ function anthropicFramer(options: { model: string; id?: string }): ClientFramer 
 	/** The one block that is open, if any. */
 	let current: { index: number; text: boolean } | null = null
 	let stopReason = "end_turn"
+	let refused = false
 	let closed = false
 
 	function frame(event: string, payload: Record<string, unknown>): string {
@@ -234,9 +242,12 @@ function anthropicFramer(options: { model: string; id?: string }): ClientFramer 
 			}),
 
 		chunk: (chunk) => {
-			const { content, toolCalls, finishReason } = readDelta(chunk)
+			const { content: said, refusal, toolCalls, finishReason } = readDelta(chunk)
 			let out = ""
 
+			// A refusal is streamed in a field of its own; here it is what was said.
+			if (refusal !== "") refused = true
+			const content = said + refusal
 			if (content !== "") {
 				if (!current?.text) out += openBlock({ type: "text", text: "" })
 				out += frame("content_block_delta", {
@@ -269,7 +280,9 @@ function anthropicFramer(options: { model: string; id?: string }): ClientFramer 
 				}
 			}
 
-			if (finishReason !== "") stopReason = stopReasonFromOpenai(finishReason)
+			if (finishReason !== "") {
+				stopReason = stopReasonFromOpenai(finishReason, { toolCall: toolBlocks.length > 0, refusal: refused })
+			}
 			return out
 		},
 

@@ -64,6 +64,11 @@ async function channelScopedMappings(channelId: string): Promise<Record<string, 
 	}
 }
 
+/** Only names somebody entered: every object also has a "constructor". */
+function lookUp(table: Record<string, string>, name: string): string {
+	return Object.hasOwn(table, name) ? table[name] : ""
+}
+
 /**
  * Resolves the upstream model name for a request.
  *
@@ -73,16 +78,13 @@ async function channelScopedMappings(channelId: string): Promise<Record<string, 
 export async function resolveModel(requested: string, channel: ChannelDoc): Promise<ResolvedModel> {
 	let mapped = requested
 
-	const global = await globalMappings()
-	if (global[mapped]) mapped = global[mapped]
+	mapped = lookUp(await globalMappings(), mapped) || mapped
 
 	const scoped = await channelScopedMappings(channel._id)
-	if (scoped[mapped]) mapped = scoped[mapped]
-	else if (scoped[requested]) mapped = scoped[requested]
+	mapped = lookUp(scoped, mapped) || lookUp(scoped, requested) || mapped
 
 	const inline = channel.modelMapping ?? {}
-	if (inline[mapped]) mapped = inline[mapped]
-	else if (inline[requested]) mapped = inline[requested]
+	mapped = lookUp(inline, mapped) || lookUp(inline, requested) || mapped
 
 	return { requested, mapped }
 }
