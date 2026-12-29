@@ -43,8 +43,8 @@ export const PREFERENCE_OPTIONS = {
 	],
 	/** How much the device is asked to draw. See LITE_TEST below. */
 	effects: [
-		["auto", "Automatic"],
 		["full", "All of them"],
+		["auto", "Automatic"],
 		["lite", "Light"],
 	],
 	numbers: [
@@ -72,7 +72,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
 	corners: "round",
 	motion: "full",
 	cats: "lively",
-	effects: "auto",
+	effects: "full",
 	numbers: "full",
 	dates: "local",
 	stitching: "on",

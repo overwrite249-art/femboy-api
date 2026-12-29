@@ -37,7 +37,7 @@ The side menu starts folded to icons on screens of 1,000 pixels or less, until y
 
 ## Light effects
 
-*Effects: Automatic* turns off the 3D, blur, large shadows, filters and self-running motion when the device reports 2 GB of memory or 2 cores or less (or 4 and 4), when the browser asks to save data, or when a page measures its typical frame above 30 ms. The measurement lasts for the tab. *All of them* and *Light* override it. Nothing about layout or colour changes. How the 3D itself works is in [design/depth.md](design/depth.md).
+*All of them* is the default: the 3D adapts its sharpness to the device, and on one that still cannot keep up the objects stand still instead of moving. *Effects: Automatic* turns off the 3D, blur, large shadows, filters and self-running motion when the device reports 2 GB of memory or 2 cores or less (or 4 and 4), when the browser asks to save data, or when a page measures its typical frame above 30 ms. The measurement lasts for the tab. Nothing about layout or colour changes. How the 3D itself works is in [design/depth.md](design/depth.md).
 
 ## Keyboard
 

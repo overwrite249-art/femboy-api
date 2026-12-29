@@ -4,10 +4,11 @@
  * the footer.
  */
 
-import { CatActor, dropCat, makeCat } from "./cat.ts"
+import { CatActor, borrowCat, returnCat } from "./cat.ts"
 import type { CatParts } from "./cat.ts"
 import { tube } from "./clay.ts"
 import { Spring, clamp, place } from "./math.ts"
+import { Rest } from "./rest.ts"
 import { leaveStage, openStage, rgb } from "./stage.ts"
 import type { ClayModel, Scene, View } from "./stage.ts"
 
@@ -39,7 +40,14 @@ export async function mountClosing(parts: ClosingParts): Promise<() => void> {
 	if (!stage) return () => undefined
 	const painter = stage.painter
 	const bar: ClayModel = painter.clay(tube(Array.from({ length: 9 }, (_, i) => [i / 8 - 0.5, 0, 0] as const), () => 1, 18))
-	const models: CatParts | null = parts.cats ? makeCat(painter) : null
+	const models: CatParts | null = parts.cats ? (await borrowCat(painter)).parts : null
+	if (stopped) {
+		if (models) returnCat(painter)
+		return stop
+	}
+	const rest = new Rest(() => {
+		if (!view?.stage.posed) view?.wake()
+	})
 	const hopper = new CatActor(88, "cream"), watcher = new CatActor(150, "tuxedo")
 	hopper.still = watcher.still = still || parts.calm
 	const dips = stops.map(() => new Spring(0, 420, 17))
@@ -97,7 +105,7 @@ export async function mountClosing(parts: ClosingParts): Promise<() => void> {
 				dip.step(0, dt)
 				const element = stops[index]
 				const offset = dip.still(0, 0.02) ? "" : `0 ${dip.x.toFixed(2)}px`
-				if (element && element.style.translate !== offset) element.style.translate = offset
+				if (element && !scene.quick && element.style.translate !== offset) element.style.translate = offset
 			})
 			if (models) {
 				const here = seat()
@@ -126,7 +134,10 @@ export async function mountClosing(parts: ClosingParts): Promise<() => void> {
 				watcher.step(dt, towards(watcher, 2))
 			}
 			scene.calm = !pointer.inside && !hopper.jumping
-			return !still && models !== null
+			if (still || !models) return false
+			const awake = rest.step(dt)
+			hopper.level = watcher.level = rest.level
+			return awake || hopper.jumping || clock < hideUntil || !rise.still(1, 0.004) || dips.some((dip) => !dip.still(0, 0.05))
 		},
 
 		draw(ink) {
@@ -149,6 +160,7 @@ export async function mountClosing(parts: ClosingParts): Promise<() => void> {
 			pointer.x = ((event.clientX - box.left) / box.width) * 2 - 1
 			pointer.y = 1 - ((event.clientY - box.top) / box.height) * 2
 			pointer.inside = event.pointerType !== "touch"
+			rest.stir()
 			view?.wake()
 		}, options)
 		section.addEventListener("pointerleave", () => {
@@ -162,6 +174,8 @@ export async function mountClosing(parts: ClosingParts): Promise<() => void> {
 			for (const actor of narrow ? [watcher] : [hopper, watcher]) {
 				if (Math.abs(x - actor.x) > actor.size * 0.4 || y < actor.y || y > actor.y + actor.size * 1.05) continue
 				actor.purr()
+				rest.stir()
+				view?.wake()
 				parts.onPet(frame.width / 2 + actor.x, frame.height / 2 - actor.y - actor.size)
 				return
 			}
@@ -179,9 +193,10 @@ export async function mountClosing(parts: ClosingParts): Promise<() => void> {
 		delete section.dataset.depth
 		for (const element of stops) element.style.translate = ""
 		if (view && stage) {
+			rest.stop()
 			stage.remove(view)
 			painter.drop(bar)
-			if (models) dropCat(painter, models)
+			if (models) returnCat(painter)
 		}
 	}
 	return stop

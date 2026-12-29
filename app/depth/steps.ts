@@ -8,13 +8,14 @@
  * for it. In between nothing moves, so nothing is drawn.
  */
 
-import { ball, blend, block, limb, sculpt, tube } from "./clay.ts"
-import type { Solid } from "./clay.ts"
+import { ball, blend, block, limb, sculpt, sculpting, tube } from "./clay.ts"
+import type { ClayMesh, Solid } from "./clay.ts"
 import { watchLean } from "./lean.ts"
 import { Spring, clamp, ease, multiply, place } from "./math.ts"
 import type { Mat4 } from "./math.ts"
+import { unhurried } from "./slice.ts"
 import { leaveStage, openStage, rgb } from "./stage.ts"
-import type { ClayModel, Painter, Scene, View } from "./stage.ts"
+import type { ClayModel, Scene, View } from "./stage.ts"
 
 export type StepsParts = {
 	/** The element the canvas sits in; it is also what gets clicked. */
@@ -82,11 +83,6 @@ function paperSolid(): Solid {
 	}
 }
 
-const idle = () => new Promise<void>((resolve) => {
-	if ("requestIdleCallback" in window) requestIdleCallback(() => resolve(), { timeout: 120 })
-	else setTimeout(resolve, 16)
-})
-
 type Thing = { x: number; floor: number; size: number; near: number; yaw: Spring; pitch: Spring; squash: Spring; act: Spring; grow: Spring }
 
 /** Seconds the request spends on a card before it moves on. */
@@ -105,21 +101,21 @@ export async function mountSteps(parts: StepsParts): Promise<() => void> {
 	if (!stage) return () => undefined
 	const painter = stage.painter
 	const owned: ClayModel[] = []
-	const model = async (make: () => Parameters<Painter["clay"]>[0]): Promise<ClayModel> => {
-		await idle()
-		const made = painter.clay(make())
+	const model = async (work: Generator<void, ClayMesh>): Promise<ClayModel> => {
+		const made = painter.clay(await unhurried(work))
 		// Left while it was being modelled: nobody else would clean this up.
 		if (stopped) painter.drop(made)
 		else owned.push(made)
 		return made
 	}
-	const key = await model(() => sculpt(keySolid(), [-0.34, -0.02, -0.14], [0.34, 1.04, 0.14], 0.0175))
-	const pig = await model(() => sculpt(pigSolid(), [-0.46, -0.04, -0.38], [0.46, 0.82, 0.44], 0.0205))
-	const board = await model(() => sculpt(boardSolid(), [-0.38, -0.13, -0.08], [0.38, 0.13, 0.08], 0.0155))
-	const paper = await model(() => sculpt(paperSolid(), [-0.32, -0.02, -0.14], [0.32, 0.98, 0.16], 0.0165))
-	const round = await model(() => sculpt(ball(0, 0, 0, 0.5), [-0.6, -0.6, -0.6], [0.6, 0.6, 0.6], 0.075))
-	const rod = await model(() => tube(Array.from({ length: 9 }, (_, i) => [i / 8 - 0.5, 0, 0] as const), () => 1, 18))
+	const key = await model(sculpting(keySolid(), [-0.34, -0.02, -0.14], [0.34, 1.04, 0.14], 0.021))
+	const pig = await model(sculpting(pigSolid(), [-0.46, -0.04, -0.38], [0.46, 0.82, 0.44], 0.026))
+	const board = await model(sculpting(boardSolid(), [-0.38, -0.13, -0.08], [0.38, 0.13, 0.08], 0.018))
+	const paper = await model(sculpting(paperSolid(), [-0.32, -0.02, -0.14], [0.32, 0.98, 0.16], 0.0165))
 	if (stopped) return stop
+	const round = painter.clay(sculpt(ball(0, 0, 0, 0.5), [-0.6, -0.6, -0.6], [0.6, 0.6, 0.6], 0.075))
+	const rod = painter.clay(tube(Array.from({ length: 9 }, (_, i) => [i / 8 - 0.5, 0, 0] as const), () => 1, 18))
+	owned.push(round, rod)
 
 	const frame = { width: 1, height: 1 }
 	const pointer = { x: 0, y: 0, inside: false }

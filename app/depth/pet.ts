@@ -40,7 +40,11 @@ export async function mountPet(options: PetOptions): Promise<Pet> {
 	if (!stage) return { petted: () => undefined, stop: () => undefined }
 	const painter = stage.painter
 	const lying = pose === "loaf"
-	const cat = borrowCat(painter, lying)
+	const cat = await borrowCat(painter, lying)
+	if (stopped) {
+		returnCat(painter)
+		return { petted: () => undefined, stop: () => undefined }
+	}
 	const actor = new CatActor(60, options.coat)
 	actor.still = still
 	let clock = 0, until = 2.5
@@ -66,7 +70,8 @@ export async function mountPet(options: PetOptions): Promise<Pet> {
 			clock += dt
 			actor.step(dt, near && !lying ? [lookX, lookY] : [0, 0])
 			scene.calm = !near && Math.abs(actor.squash.v) < 0.05
-			if (still) return false
+			// Posed for a device that cannot keep up: no spells of its own either.
+			if (still || view?.stage.posed) return false
 			if (clock < until || Math.abs(actor.squash.v) > 0.05) return true
 			timer = setTimeout(() => {
 				timer = null

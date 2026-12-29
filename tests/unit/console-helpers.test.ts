@@ -47,12 +47,15 @@ test("light effects are decided before first paint", () => {
 		)
 		return dataset
 	}
-	assert.equal(DEFAULT_PREFERENCES.effects, "auto")
-	assert.equal(run({ deviceMemory: 8, hardwareConcurrency: 8 }).lite, "off")
-	assert.equal(run({ deviceMemory: 2, hardwareConcurrency: 8 }).lite, "on")
-	assert.equal(run({ deviceMemory: 4, hardwareConcurrency: 4 }).lite, "on")
-	assert.equal(run({ connection: { saveData: true } }).lite, "on")
-	assert.equal(run({}).lite, "off")
+	// Everybody starts with all effects, whatever the device says about itself.
+	assert.equal(DEFAULT_PREFERENCES.effects, "full")
+	assert.equal(run({ deviceMemory: 1, hardwareConcurrency: 1, connection: { saveData: true } }).lite, "off")
+	const automatic = '{"effects":"auto"}'
+	assert.equal(run({ deviceMemory: 8, hardwareConcurrency: 8 }, automatic).lite, "off")
+	assert.equal(run({ deviceMemory: 2, hardwareConcurrency: 8 }, automatic).lite, "on")
+	assert.equal(run({ deviceMemory: 4, hardwareConcurrency: 4 }, automatic).lite, "on")
+	assert.equal(run({ connection: { saveData: true } }, automatic).lite, "on")
+	assert.equal(run({}, automatic).lite, "off")
 	assert.equal(run({ deviceMemory: 1 }, '{"effects":"full"}').lite, "off")
 	assert.equal(run({ deviceMemory: 8 }, '{"effects":"lite"}').lite, "on")
 })

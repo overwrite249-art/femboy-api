@@ -5,6 +5,8 @@
  * read straight from the distance function.
  */
 
+import { finish } from "./slice.ts"
+
 export type Solid = (x: number, y: number, z: number) => number
 /** Interleaved position xyz, normal xyz, openness. */
 export type ClayMesh = { vertices: Float32Array; index: Uint32Array }
@@ -49,6 +51,11 @@ export const blend = (k: number, ...parts: Solid[]): Solid => (x, y, z) => {
 }
 
 export function sculpt(solid: Solid, low: readonly [number, number, number], high: readonly [number, number, number], step: number): ClayMesh {
+	return finish(sculpting(solid, low, high, step))
+}
+
+/** The same with breaks in between; see slice.ts. */
+export function* sculpting(solid: Solid, low: readonly [number, number, number], high: readonly [number, number, number], step: number): Generator<void, ClayMesh> {
 	const nx = Math.ceil((high[0] - low[0]) / step) + 1
 	const ny = Math.ceil((high[1] - low[1]) / step) + 1
 	const nz = Math.ceil((high[2] - low[2]) / step) + 1
@@ -64,6 +71,7 @@ export function sculpt(solid: Solid, low: readonly [number, number, number], hig
 				for (let s = 1; s <= skip; s += 1) grid[at(i + s, j, k)] = d
 				if (skip > 0) i += skip
 			}
+			yield
 		}
 	}
 
@@ -95,6 +103,7 @@ export function sculpt(solid: Solid, low: readonly [number, number, number], hig
 				points.push(low[0] + (i + sx / count) * step, low[1] + (j + sy / count) * step, low[2] + (k + sz / count) * step)
 			}
 		}
+		yield
 	}
 
 	const index: number[] = []
@@ -112,6 +121,7 @@ export function sculpt(solid: Solid, low: readonly [number, number, number], hig
 				if (here !== grid[at(i, j, k + 1)] < 0) quad(cell[at(i - 1, j - 1, k)], cell[at(i, j - 1, k)], cell[at(i - 1, j, k)], cell[at(i, j, k)], !here)
 			}
 		}
+		yield
 	}
 
 	const total = points.length / 3
@@ -131,6 +141,7 @@ export function sculpt(solid: Solid, low: readonly [number, number, number], hig
 			closed += Math.max(0, reach - solid(x + gx * reach, y + gy * reach, z + gz * reach)) * weight / reach
 		}
 		vertices.set([x, y, z, gx, gy, gz, Math.max(0.25, 1 - closed * 0.42)], v * 7)
+		if (v % 64 === 63) yield
 	}
 	return { vertices, index: new Uint32Array(index) }
 }

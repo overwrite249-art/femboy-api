@@ -270,10 +270,17 @@ export class Painter {
 		gl.uniform1i(at("uField"), 1)
 		gl.bindVertexArray(model.mesh.array)
 		// The far side first, so the soft edges of the near side blend over it.
+		// Only where it turns towards us: the rest is behind the near side, and
+		// painting it anyway used to double the work.
 		const near = matrix[10] >= 0 ? 1 : -1
 		for (const side of this.casting ? [1] : [-near, near]) {
+			if (!this.casting && side !== near) {
+				gl.enable(gl.CULL_FACE)
+				gl.cullFace(side > 0 ? gl.BACK : gl.FRONT)
+			}
 			gl.uniform1f(at("uSide"), side)
 			gl.drawElements(gl.TRIANGLES, model.mesh.count, gl.UNSIGNED_INT, 0)
+			gl.disable(gl.CULL_FACE)
 		}
 	}
 
@@ -336,10 +343,16 @@ export class Painter {
 	}
 
 	/** Draws one view: its shadow on the wall behind it, then the things themselves. */
-	render(pixelWidth: number, pixelHeight: number, projection: Mat4, scene: (painter: Painter) => void, wall: Wall | null, bufferHeight: number): void {
+	render(
+		pixelWidth: number, pixelHeight: number, projection: Mat4, scene: (painter: Painter) => void, wall: Wall | null, bufferHeight: number,
+		/** First row and number of rows that are on screen; the others are left out. */
+		band: readonly [number, number] = [0, pixelHeight],
+		/** The shadow this view cast last time is still good enough. */
+		sameShadow = false,
+	): void {
 		const gl = this.gl
 		gl.activeTexture(gl.TEXTURE0)
-		if (wall) {
+		if (wall && !sameShadow) {
 			const width = Math.max(1, Math.ceil(pixelWidth / 4)), height = Math.max(1, Math.ceil(pixelHeight / 4))
 			this.softTargets(width, height)
 			gl.disable(gl.DEPTH_TEST)
@@ -377,6 +390,8 @@ export class Painter {
 		gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 		// Top left of the buffer, where the copy to the page starts reading.
 		gl.viewport(0, bufferHeight - pixelHeight, pixelWidth, pixelHeight)
+		gl.enable(gl.SCISSOR_TEST)
+		gl.scissor(0, bufferHeight - band[0] - band[1], pixelWidth, band[1])
 		gl.depthMask(true)
 		gl.clearColor(0, 0, 0, 0)
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
@@ -395,6 +410,7 @@ export class Painter {
 		gl.depthFunc(gl.LEQUAL)
 		this.view = projection
 		scene(this)
+		gl.disable(gl.SCISSOR_TEST)
 		gl.bindVertexArray(null)
 	}
 }
@@ -422,6 +438,8 @@ export type Scene = {
 	wall?: Omit<Wall, "width">
 	/** Only breathing and swaying: half the frames look just the same. */
 	calm?: boolean
+	/** Skipping ahead: leave the HTML alone until it is over. */
+	quick?: boolean
 	/** First frame is on screen. */
 	shown?(): void
 }
@@ -437,6 +455,10 @@ export class View {
 	width = 0
 	height = 0
 	last = 0
+	/** Posed: how long to leave it before drawing it again. */
+	rest = 0
+	/** Frames drawn, for things that need not happen on every one. */
+	count = 0
 
 	constructor(stage: Stage, canvas: HTMLCanvasElement, scene: Scene) {
 		const context = canvas.getContext("2d")
@@ -454,7 +476,9 @@ export class View {
 	}
 }
 
-const PIXEL_BUDGET = 2_600_000
+const PIXEL_BUDGET = 2_000_000
+/** Rows drawn above and below the screen, in CSS pixels, so scrolling has some in hand. */
+const SPARE = 140
 
 export class Stage {
 	readonly painter: Painter
@@ -467,7 +491,16 @@ export class Stage {
 	private gaps: number[] = []
 	private previous = 0
 	private readonly onLost: () => void
-	private measure: boolean
+	private measure = true
+	/** Never give the page back to the flat drawings. */
+	private readonly insist: boolean
+	/**
+	 * This device cannot move the scenes at any size. It still gets them, as a
+	 * picture of how they come to rest, drawn again when something changes.
+	 */
+	posed = false
+	/** Whose shadow is in the shared shadow buffer. */
+	private shadowOf: View | null = null
 	private readonly fullRatio: number
 	/** Typical frame time before the last cut in sharpness, while judging it. */
 	private slowest = 0
@@ -478,13 +511,13 @@ export class Stage {
 		}
 	}
 
-	constructor(gl: WebGL2RenderingContext, buffer: HTMLCanvasElement, measure: boolean, onLost: () => void) {
+	constructor(gl: WebGL2RenderingContext, buffer: HTMLCanvasElement, insist: boolean, onLost: () => void) {
 		this.painter = new Painter(gl)
 		this.painter.warm()
 		this.buffer = buffer
-		this.measure = measure
+		this.insist = insist
 		this.onLost = onLost
-		this.fullRatio = this.ratioCap = window.innerWidth < 760 ? 2 : 1.75
+		this.fullRatio = this.ratioCap = 1.75
 		this.seen = new IntersectionObserver((entries) => {
 			for (const entry of entries) {
 				for (const view of this.views) {
@@ -552,28 +585,41 @@ export class Stage {
 
 	/**
 	 * Watches the real frame rate. Too slow at full sharpness means softer
-	 * pixels; too slow even then means this device is better off without. If
-	 * softer pixels change nothing, the pixels were not the problem (a phone
-	 * saving its battery draws 30 frames a second whatever the page does), so
-	 * they come back.
+	 * pixels; too slow even then means this device is better off without
+	 * movement, or without the scenes if nobody asked for them. If softer
+	 * pixels change nothing, the pixels were not the problem (a phone saving its
+	 * battery draws 30 frames a second whatever the page does), so they come back.
 	 */
 	private pace(now: number): boolean {
 		if (!this.measure) return true
-		if (this.previous && now - this.previous < 250) this.gaps.push(now - this.previous)
+		if (this.previous && now - this.previous < 1500) this.gaps.push(now - this.previous)
 		this.previous = now
-		if (this.gaps.length < 50) return true
-		const typical = this.gaps.sort((a, b) => a - b)[30]
+		// A device that needs a fifth of a second per frame is known soon enough.
+		const enough = this.gaps.length >= 50 || (this.gaps.length >= 8 && this.gaps.reduce((sum, gap) => sum + gap, 0) > 1600)
+		if (!enough) return true
+		const typical = this.gaps.sort((a, b) => a - b)[Math.floor(this.gaps.length * 0.6)]
 		this.gaps = []
+		if (typical > 170) return this.giveUp()
 		if (this.slowest && typical > this.slowest * 0.88) {
 			this.sharpness(this.fullRatio)
 			this.measure = false
-			return typical < 45
+			return typical < 45 || this.giveUp()
 		}
 		this.slowest = 0
 		if (typical < 26) return true
-		if (this.ratioCap <= 0.8) return typical < 45
+		if (this.ratioCap <= 0.8) return typical < 45 || this.giveUp()
 		this.slowest = typical
 		this.sharpness(Math.max(0.75, this.ratioCap * 0.72))
+		return true
+	}
+
+	/** Returns whether to carry on, standing still. */
+	private giveUp(): boolean {
+		if (!this.insist) return false
+		this.posed = true
+		this.measure = false
+		// One picture now and then may as well be a sharp one.
+		this.sharpness(Math.min(1.25, this.fullRatio))
 		return true
 	}
 
@@ -599,11 +645,23 @@ export class Stage {
 				view.awake = false
 				continue
 			}
-			if (view.scene.calm && view.last && now - view.last < 30) continue
-			const dt = view.last && now - view.last < 200 ? (now - view.last) / 1000 : 1 / 60
+			if (this.posed) {
+				if (view.last && now - view.last < view.rest) continue
+				// Straight to where the movement ends.
+				view.scene.quick = true
+				for (let i = 0; i < 300 && view.scene.step(1 / 25, now / 1000); i += 1);
+				view.scene.quick = false
+				view.scene.step(1 / 60, now / 1000)
+				view.awake = false
+			} else {
+				if (view.scene.calm && view.last && now - view.last < 30) continue
+				const dt = view.last && now - view.last < 200 ? (now - view.last) / 1000 : 1 / 60
+				view.awake = view.scene.step(dt, now / 1000)
+			}
 			view.last = now
-			view.awake = view.scene.step(dt, now / 1000)
+			const began = performance.now()
 			this.paint(view)
+			if (this.posed) view.rest = Math.max(400, (performance.now() - began) * 6)
 			if (view.fresh) {
 				view.fresh = false
 				if (!this.painter.healthy() || this.painter.gl.getError()) {
@@ -629,18 +687,32 @@ export class Stage {
 		view.canvas.height = Math.round(height * ratio)
 		if (this.buffer.width < view.canvas.width) this.buffer.width = view.canvas.width
 		if (this.buffer.height < view.canvas.height) this.buffer.height = view.canvas.height
+		if (this.shadowOf === view) this.shadowOf = null
 		view.scene.resize?.(width, height)
 	}
 
 	private paint(view: View): void {
 		const { scene, canvas, context } = view
 		const projection = this.painter.aim(view.width, view.height, scene.eye ?? [0, 0], scene.light ?? [-0.42, 0.6, 0.68])
+		// While it moves, only the part on screen is drawn. The first and the last
+		// frame are whole, so whatever is scrolled to later is there already.
+		let from = 0, rows = canvas.height
+		if (view.awake && !view.fresh) {
+			const box = canvas.getBoundingClientRect(), scale = canvas.height / (box.height || 1)
+			from = clamp(Math.floor((-box.top - SPARE) * scale), 0, canvas.height - 1)
+			rows = clamp(Math.ceil((window.innerHeight - box.top + SPARE) * scale), from + 1, canvas.height) - from
+		}
+		// Things that only sway cast much the same shadow twice.
+		const sameShadow = Boolean(scene.calm) && view.awake && this.shadowOf === view && view.count % 3 !== 0
+		view.count += 1
+		if (scene.wall) this.shadowOf = view
 		this.painter.render(
 			canvas.width, canvas.height, projection, (painter) => scene.draw(painter),
-			scene.wall ? { ...scene.wall, width: view.width } : null, this.buffer.height,
+			scene.wall ? { ...scene.wall, width: view.width } : null, this.buffer.height, [from, rows], sameShadow,
 		)
-		context.globalCompositeOperation = "copy"
-		context.drawImage(this.buffer, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height)
+		context.globalCompositeOperation = "source-over"
+		context.clearRect(0, from, canvas.width, rows)
+		context.drawImage(this.buffer, 0, from, canvas.width, rows, 0, from, canvas.width, rows)
 	}
 }
 
@@ -667,7 +739,7 @@ export function openStage(insist: boolean, onGone: () => void): Stage | null {
 			refused = insist ? "broken" : "slow"
 			return null
 		}
-		shared = new Stage(gl, buffer, !insist, () => {
+		shared = new Stage(gl, buffer, insist, () => {
 			refused = "slow"
 			shared = null
 			for (const goodbye of [...farewells]) goodbye()

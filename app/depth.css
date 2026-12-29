@@ -320,3 +320,6 @@ textarea:focus,
 @media (max-width: 760px) {
 	.command-trigger { box-shadow: none; }
 }
+
+/* The room a 3D object has for turning may reach past the page's edge. */
+body { overflow-x: clip; }
