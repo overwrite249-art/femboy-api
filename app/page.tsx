@@ -24,7 +24,7 @@ export async function generateMetadata() {
   return {
     title: { absolute: `${site.branding.siteName} · ${site.branding.heroLine1} ${site.branding.heroLine2}`.trim() },
     description:
-      "A self-hosted AI gateway for OpenAI, Anthropic, Gemini and compatible providers. Route requests, issue scoped keys and track quota on your own Vercel and MongoDB deployment.",
+      "Your own AI gateway: one key for OpenAI, Anthropic, Gemini and compatible providers. Routing, quotas and usage in one place.",
   };
 }
 

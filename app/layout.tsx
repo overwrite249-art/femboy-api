@@ -63,6 +63,8 @@ export async function generateMetadata() {
 		title: { default: site.branding.siteName, template: `%s · ${site.branding.siteName}` },
 		description: site.branding.tagline ||
 			"A self-hosted AI gateway that speaks OpenAI, Anthropic and Gemini over one key.",
+		// Title, text and picture of a link preview follow from the page itself.
+		openGraph: { siteName: site.branding.siteName, type: "website" as const },
 	}
 }
 

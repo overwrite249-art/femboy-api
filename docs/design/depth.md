@@ -63,6 +63,14 @@ from the HTML. To move something, move it in CSS.
 shiny it is, `turn` how far it follows the pointer, and `hangs` makes it swing
 from its top edge. Pictures need a transparent background and clear outlines.
 
+## The link preview
+
+`public/images/share.jpg` is the picture chat apps show for a shared link. It is
+drawn by the same engine: `scripts/share-card/scene.ts` sets the scene, and
+`node scripts/share-card/serve.ts` shows it in a browser, to be saved over the
+old one. `app/opengraph-image.tsx` adds the headline from Site settings. Sites
+that are not called femboy something get a card without the balloon letters.
+
 ## What it means
 
 Air stands for health. A channel that is up is full of air; taking it down lets
