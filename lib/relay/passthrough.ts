@@ -326,6 +326,9 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 			// Speech is played as it is produced, so it is handed on as it
 			// arrives. The slot and the reservation are held until it ends.
 			const reader = response.body.getReader()
+			// Hanging up also ends the read that is waiting, so pull() still wakes
+			// once more. The request is settled by then and the stream is gone.
+			let hungUp = false
 			const audio = new ReadableStream<Uint8Array>({
 				async pull(controller) {
 					try {
@@ -335,8 +338,9 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 							return
 						}
 						await settle("success")
-						controller.close()
+						if (!hungUp) controller.close()
 					} catch (error) {
+						if (hungUp) return
 						const cause = GatewayError.from(error)
 						if (cause.status === 499) await settle("aborted").catch(fail)
 						else await fail(cause)
@@ -344,6 +348,7 @@ export async function relayPassthrough(input: PassthroughInput): Promise<Respons
 					}
 				},
 				async cancel() {
+					hungUp = true
 					void reader.cancel().catch(() => {})
 					await settle("aborted").catch(fail)
 				},

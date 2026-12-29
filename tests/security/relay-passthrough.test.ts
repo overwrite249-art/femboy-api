@@ -79,9 +79,10 @@ test("the model that is checked and billed is the one that is sent", async () =>
 	// Two model fields: the check saw the first, a provider may use the last.
 	const twice = form([["model", "whisper-1"], ["model", "transcribe-expensive"]])
 	assert.equal((await transcriptions(upload("/v1/audio/transcriptions", key, twice.body as BodyInit, twice.contentType))).status, 400)
-	// A form this gateway cannot read but another parser might.
+	// A form that some parsers refuse and others read. Whether this Node can
+	// read it (403, the model is not allowed) or not (400), it goes nowhere.
 	const odd = form([["model", "transcribe-expensive"]], "ignored preamble\r\n")
-	assert.equal((await transcriptions(upload("/v1/audio/transcriptions", key, odd.body as BodyInit, odd.contentType))).status, 400)
+	assert.ok([400, 403].includes((await transcriptions(upload("/v1/audio/transcriptions", key, odd.body as BodyInit, odd.contentType))).status))
 	assert.equal(sent.length, 0)
 	// An omitted model still means the default.
 	const plain = form([["language", "uk"]])
@@ -129,6 +130,7 @@ test("speech the client stops listening to is settled and logged as aborted", as
 	const reader = response.body!.getReader()
 	await reader.read()
 	await reader.cancel()
+	await new Promise((resolve) => setTimeout(resolve, 20))
 	const row = await usageRow("req-0")
 	assert.equal(row?.status, "aborted")
 	assert.ok(Number(row?.quota) > 0)
