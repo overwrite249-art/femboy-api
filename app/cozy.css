@@ -1304,8 +1304,8 @@ textarea:focus {
 	flex-direction: column;
 	justify-content: space-between;
 	gap: 28px;
-	height: 100vh;
-	height: 100dvh;
+	height: calc(100vh / var(--zoom, 1));
+	height: calc(100dvh / var(--zoom, 1));
 	padding: 84px 52px 0;
 	background: var(--banner);
 	color: var(--banner-text);

@@ -22,7 +22,7 @@ import { redisGet, redisSet } from "../redis/client.ts"
 import { K } from "../redis/keys.ts"
 import { candidatesFor, serves } from "./abilities.ts"
 import type { Candidate } from "./abilities.ts"
-import { electFrom } from "./election.ts"
+import { electFrom, tiersOf } from "./election.ts"
 import { openChannels } from "./health.ts"
 import { resolveModel } from "./mapping.ts"
 import type { ResolvedModel } from "./mapping.ts"
@@ -70,8 +70,9 @@ export async function selectChannel(request: SelectionRequest): Promise<Selectio
 		: null
 
 	const channel = await electAndVerify(healthy, {
-		attempt,
-		affinityChannelId,
+		attempt: tierFor(attempt, all, healthy),
+		// Affinity only applies to the first attempt.
+		affinityChannelId: attempt === 0 ? affinityChannelId : null,
 		random: request.random,
 		group,
 		model,
@@ -87,6 +88,22 @@ export async function selectChannel(request: SelectionRequest): Promise<Selectio
 		model: await resolveModel(model, channel),
 		considered: healthy.length,
 	}
+}
+
+/**
+ * Which of the remaining tiers retry attempt N should use.
+ *
+ * "Attempt N uses tier N" counts the tiers as configured. Channels already
+ * tried are gone from the list by now, and a tier that held only those is gone
+ * with them, so indexing into what is left would skip the next best channel
+ * and go straight to the one after it.
+ */
+function tierFor(attempt: number, all: Candidate[], remaining: Candidate[]): number {
+	const configured = tiersOf(all)
+	const wanted = configured[Math.min(attempt, configured.length - 1)][0].priority
+	const tiers = tiersOf(remaining)
+	const index = tiers.findIndex((tier) => tier[0].priority <= wanted)
+	return index === -1 ? tiers.length - 1 : index
 }
 
 /**
@@ -109,8 +126,10 @@ async function electAndVerify(
 	let pool = candidates
 	const collection = await channels()
 
-	// Bounded so a table full of stale rows cannot spin.
-	for (let i = 0; i < 8 && pool.length > 0; i++) {
+	// Bounded so a table full of stale rows cannot spin. A channel that is fine
+	// but speaks the wrong dialect is not stale and must not use that up.
+	let stale = 0
+	while (stale < 8 && pool.length > 0) {
 		const elected = electFrom(pool, {
 			attempt: options.attempt,
 			affinityChannelId: options.affinityChannelId,
@@ -120,8 +139,9 @@ async function electAndVerify(
 
 		const channel = await collection.findOne({ _id: elected.channelId })
 		// The cache said yes; the channel itself is the authority.
-		if (channel && serves(channel, options.group, options.model) &&
-			(!options.accept || options.accept(channel))) return channel
+		if (channel && serves(channel, options.group, options.model)) {
+			if (!options.accept || options.accept(channel)) return channel
+		} else stale++
 
 		pool = pool.filter((c) => c.channelId !== elected.channelId)
 	}

@@ -7,7 +7,7 @@ export async function POST(req: Request): Promise<Response> {
 	// The compaction variant of the Responses API. Same wire shape, same billing;
 	// the provider decides what to summarise.
 	return await handleRelayRequest(req, {
-		endpoint: "chat",
+		endpoint: "responses.compact",
 		clientDialect: "openai",
 		chat: false,
 	})

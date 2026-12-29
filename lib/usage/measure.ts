@@ -60,11 +60,13 @@ export function detectUsageShape(raw: unknown): "openai" | "anthropic" | "gemini
 	const r = asRecord(raw)
 	if (!r) return "unknown"
 	if ("promptTokenCount" in r || "candidatesTokenCount" in r || "totalTokenCount" in r) return "gemini"
+	// Checked before the input_tokens spellings: other gateways used as providers
+	// fill in those as well, with zeros. Nobody else sends prompt_tokens.
+	if ("prompt_tokens" in r || "completion_tokens" in r) return "openai"
 	// OpenAI's Responses API (and gpt-image) also say input_tokens/output_tokens,
 	// but count inclusively and itemise in *_details. Anthropic never sends those.
 	if ("input_tokens_details" in r || "output_tokens_details" in r) return "responses"
 	if ("input_tokens" in r || "output_tokens" in r) return "anthropic"
-	if ("prompt_tokens" in r || "completion_tokens" in r) return "openai"
 	return "unknown"
 }
 
@@ -102,6 +104,8 @@ function fromAnthropic(r: Record<string, unknown>): NormalizedUsage {
 	const flatCreation = num(r.cache_creation_input_tokens)
 	// Prefer the itemised split; fall back to treating the total as 5-minute.
 	const resolved5m = write5m + write1h > 0 ? write5m : flatCreation
+	// Searches Anthropic ran itself are priced per call and reported only here.
+	const searches = num(asRecord(r.server_tool_use).web_search_requests)
 	return {
 		...EMPTY_USAGE,
 		// Made inclusive here - this is the GW-016 correction.
@@ -110,7 +114,7 @@ function fromAnthropic(r: Record<string, unknown>): NormalizedUsage {
 		cachedTokens: cacheRead,
 		cacheWrite5mTokens: resolved5m,
 		cacheWrite1hTokens: write1h,
-		toolCalls: {},
+		toolCalls: searches > 0 ? { web_search: searches } : {},
 	}
 }
 

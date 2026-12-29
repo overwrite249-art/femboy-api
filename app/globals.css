@@ -342,7 +342,7 @@ pre {
 /* Fixed navigation, flexible application canvas. */
 .shell {
 	--sidebar-width: 244px;
-	min-height: 100vh;
+	min-height: calc(100vh / var(--zoom, 1));
 }
 .sidebar {
 	position: fixed;
@@ -552,6 +552,17 @@ pre {
 .topbar-actions {
 	gap: 14px;
 	flex-wrap: nowrap;
+	flex-shrink: 0;
+}
+/* The page name gives way when there is no room, and only then. */
+.topbar-left,
+.breadcrumbs,
+.breadcrumbs strong {
+	min-width: 0;
+}
+.breadcrumbs strong {
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 .command-trigger {
 	display: flex;
@@ -1539,7 +1550,7 @@ input[type="range"] {
 	background: var(--surface);
 	color: var(--text);
 	box-shadow: 0 12px 32px #1c1f1a2e;
-	max-height: calc(100dvh - 48px);
+	max-height: calc(100dvh / var(--zoom, 1) - 48px);
 	overflow-y: auto;
 }
 .dialog::backdrop {
@@ -1556,6 +1567,16 @@ input[type="range"] {
 }
 .dialog-head h2 {
 	font-size: 19px;
+	/* A long name must not push the close button out of the dialog. */
+	min-width: 0;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	overflow: hidden;
+}
+.dialog-head .icon-btn {
+	flex-shrink: 0;
 }
 .dialog-symbol {
 	margin: 24px 24px 16px;
@@ -1628,6 +1649,8 @@ input[type="range"] {
 }
 .command-result > span {
 	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
 }
 .command-result strong {
 	font-weight: 600;
@@ -1649,9 +1672,9 @@ input[type="range"] {
 }
 .mobile-navigation {
 	margin: 0;
-	height: 100dvh;
-	max-height: 100dvh;
-	width: min(310px, calc(100vw - 40px));
+	height: calc(100dvh / var(--zoom, 1));
+	max-height: calc(100dvh / var(--zoom, 1));
+	width: min(310px, calc(100vw / var(--zoom, 1) - 40px));
 	border-radius: 0;
 	background: var(--nav);
 	color: #dbe4f7;
@@ -2216,10 +2239,10 @@ input[type="range"] {
 		margin: 0;
 	}
 	.dialog {
-		max-height: calc(100dvh - 32px);
+		max-height: calc(100dvh / var(--zoom, 1) - 32px);
 	}
 	.mobile-navigation {
-		max-height: 100dvh;
+		max-height: calc(100dvh / var(--zoom, 1));
 	}
 	.toolbar-count {
 		width: 100%;
@@ -2465,11 +2488,6 @@ input[type="range"] {
 		width: 44px;
 		min-height: 44px;
 	}
-	.breadcrumbs strong {
-		max-width: calc(100vw - 284px);
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
 	.job-grid {
 		grid-template-columns: minmax(0, 1fr);
 	}
@@ -2600,4 +2618,32 @@ input[type="range"] {
 	letter-spacing: 0.08em;
 	text-transform: uppercase;
 	color: var(--accent);
+}
+
+/* ------------------------------------------------------------ soft pictures */
+
+/* An illustration and its 3D double (app/components/depth.tsx). The canvas is
+   laid over the picture, which stays in the layout and only fades out. */
+.soft-canvas {
+	position: absolute;
+	pointer-events: none;
+}
+
+img[data-soft][data-depth="on"] {
+	opacity: 0;
+}
+
+/* --------------------------------------------------------------- thickness */
+
+/* A card with a real edge that leans towards the pointer; the angles come from
+   app/components/tilt.tsx. `--lean` is how a card hangs when left alone. */
+[data-tilt] {
+	transform: perspective(1000px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg)) rotate(var(--lean, 0deg));
+	transition: transform 0.7s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+
+[data-tilting] {
+	transition-duration: 0.14s;
+	transition-timing-function: ease-out;
+	will-change: transform;
 }

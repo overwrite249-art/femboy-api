@@ -202,7 +202,9 @@ export async function releaseQuota(identity: Identity, requestId: string): Promi
 export async function finalizeQuota(identity: Identity, requestId: string, actual: number): Promise<SettleResult> {
 	quotaAmount(actual, "charge")
 	try {
-		return await complete(identity, requestId, actual, actual === 0 ? "release" : "settle")
+		// Zero is a real outcome for a free model or group. It is still a served
+		// request, so it settles and counts like the usage log does.
+		return await complete(identity, requestId, actual, "settle")
 	} catch (error) {
 		if (!GatewayError.is(error) || error.status !== 503) throw error
 		// The durable hold already exists. Preserve the measured settlement in

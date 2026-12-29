@@ -55,7 +55,8 @@ import {
 	sessionRetired,
 	withCookies,
 } from "./session.ts"
-import { createUser, findUserByUsername } from "./store.ts"
+import type { SessionPayload } from "./session.ts"
+import { createUser, emailTaken, findUserForSignIn, isEmail, usernameTaken } from "./store.ts"
 
 const MAX_LOGIN_ATTEMPTS = 10
 const ATTEMPT_WINDOW_SEC = 900
@@ -77,9 +78,23 @@ function configurationError(message: string): GatewayError {
 	})
 }
 
+/** A refused provider sign-in; `reason` is what the page it returns to gets to know. */
+function signInRefused(reason: string, message: string): GatewayError {
+	return new GatewayError({ code: ErrorCode.INSUFFICIENT_PERMISSIONS, status: 403, message, details: { reason } })
+}
+
 function redirectTo(location: string, cookies: string[] = []): Response {
 	const response = new Response(null, { status: 302, headers: { location } })
 	return cookies.length > 0 ? withCookies(response, cookies) : response
+}
+
+/**
+ * The account behind a session, or null once it was turned off or its sessions
+ * were ended by a password change. A valid signature alone does not say that.
+ */
+async function activeUser(session: SessionPayload | null): Promise<UserDoc | null> {
+	const user = session ? await (await users()).findOne({ _id: session.sub }) : null
+	return user && user.status === "enabled" && !sessionRetired(session?.iat, user.sessionsValidAfter) ? user : null
 }
 
 function publicUser(user: UserDoc): Record<string, unknown> {
@@ -140,9 +155,11 @@ async function login(req: Request): Promise<Response> {
 	await enforceAttemptLimit(key, MAX_LOGIN_ATTEMPTS, ATTEMPT_WINDOW_SEC,
 		"too many sign-in attempts, try again later")
 
-	let user = await (await users()).findOne({ username })
+	let user = await findUserForSignIn(username)
 	// ROOT_PASSWORD (a Vercel env var) overrides the stored hash for root.
-	const envRoot = config.rootPassword !== "" && username === config.rootUsername
+	const envRoot = config.rootPassword !== "" && (username === config.rootUsername ||
+		(username.toLowerCase() === config.rootUsername.toLowerCase() && (!user || user.username === config.rootUsername)))
+	if (envRoot && user?.username !== config.rootUsername) user = null
 	let matched: boolean
 	if (envRoot) {
 		// Same derivation cost as a real check, so timing reveals nothing.
@@ -157,7 +174,7 @@ async function login(req: Request): Promise<Response> {
 		// First sign-in on a fresh database: create root, but only if no root
 		// account exists yet under any name.
 		if (matched && !user && !(await (await users()).findOne({ role: "root" }))) {
-			user = await createUser({ username, role: "root", quota: 0 })
+			user = await createUser({ username: config.rootUsername, role: "root", quota: 0 })
 		}
 	} else {
 		// Verify against whatever we have, including nothing: verifyPassword still
@@ -172,7 +189,8 @@ async function login(req: Request): Promise<Response> {
 			actorRole: user?.role ?? "user",
 			action: "auth.login.failed",
 			targetType: "user",
-			targetId: username,
+			// Anyone can write here, up to the body limit; a name is all it needs.
+			targetId: username.slice(0, 64),
 			ipHash,
 		})
 		// One message for every failure mode.
@@ -230,7 +248,7 @@ async function register(req: Request): Promise<Response> {
 	if (email && !/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(email)) {
 		throw invalidRequest("enter a valid email address or leave it empty", "email")
 	}
-	if (email && await (await users()).findOne({ email })) {
+	if (await emailTaken(email)) {
 		throw invalidRequest("that email address is already in use", "email")
 	}
 	const password = assertPasswordAcceptable(body.password)
@@ -253,6 +271,8 @@ async function register(req: Request): Promise<Response> {
 	})
 
 	const session = await createSession(user)
+	// This is a sign-in too; the Users page said "never signed in" about them.
+	await (await users()).updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } })
 	return withCookies(
 		jsonResponse({ user: publicUser(user), csrf: session.csrf }, { status: 201 }),
 		sessionCookies(session.token, session.csrf),
@@ -320,8 +340,27 @@ async function pkceChallenge(verifier: string): Promise<string> {
 	return base64Url(new Uint8Array(digest))
 }
 
+/**
+ * On Vercel one deployment answers on several hostnames, but providers only
+ * ever return to PUBLIC_BASE_URL. The state cookie belongs to a single host,
+ * so a sign-in started on another one could never be finished. Only hostnames
+ * the platform vouches for are moved; anything else may be a proxy's own name.
+ * Once only: that address may itself be set up to forward back to this one.
+ */
+function onCallbackHost(req: Request, url: URL): string | null {
+	if (url.searchParams.has("moved")) return null
+	const host = (req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? "").split(",")[0].trim().toLowerCase()
+	const origin = "https://" + host
+	if (origin === config.publicBaseUrl || !config.trustedOrigins.includes(origin)) return null
+	const target = new URL(url.pathname + url.search, config.publicBaseUrl)
+	target.searchParams.set("moved", "1")
+	return target.toString()
+}
+
 async function oauthStart(req: Request, providerId: string): Promise<Response> {
 	const provider = providerFor(providerId)
+	const elsewhere = onCallbackHost(req, new URL(req.url))
+	if (elsewhere) return redirectTo(elsewhere)
 	const ipHash = await hashIp(getClientIp(req.headers))
 	await enforceAttemptLimit(`oauth:att:${ipHash}`, 20, ATTEMPT_WINDOW_SEC,
 		"too many sign-in attempts, try again later")
@@ -334,11 +373,8 @@ async function oauthStart(req: Request, providerId: string): Promise<Response> {
 	// the callback, so a link cannot be completed in someone else's browser.
 	let linkUserId: string | undefined
 	if (url.searchParams.get("link") === "1") {
-		const session = await readSession(req)
-		const linker = session ? await (await users()).findOne({ _id: session.sub }) : null
-		if (!session || !linker || linker.status !== "enabled" || sessionRetired(session.iat, linker.sessionsValidAfter)) {
-			throw forbidden("sign in before linking another sign-in method")
-		}
+		const linker = await activeUser(await readSession(req))
+		if (!linker) throw forbidden("sign in before linking another sign-in method")
 		linkUserId = linker._id
 	}
 
@@ -442,12 +478,12 @@ async function oauthCallback(req: Request, providerId: string): Promise<Response
 	const stateId = url.searchParams.get("state") ?? ""
 	// The user pressed "cancel" at the provider: send them back, not to JSON.
 	if (!code && url.searchParams.get("error")) {
-		return redirectTo("/login?error=cancelled", [oauthStateCookie("", 0)])
+		return redirectTo(await returnPage(req) + "cancelled", [oauthStateCookie("", 0)])
 	}
 	if (!code || !stateId) throw invalidRequest("missing code or state")
 	const browserState = readCookie(req, OAUTH_STATE_COOKIE)
 	if (!/^[a-f0-9]{32}$/.test(stateId) || !timingSafeEqualHex(stateId, browserState)) {
-		throw forbidden("that sign-in attempt is no longer valid")
+		throw signInRefused("expired", "that sign-in attempt is no longer valid")
 	}
 
 	const states = await oauthStates()
@@ -457,7 +493,7 @@ async function oauthCallback(req: Request, providerId: string): Promise<Response
 		{ _id: stateId, provider: provider.id, consumedAt: { $exists: false }, expiresAt: { $gt: new Date() } },
 		{ $set: { consumedAt: new Date() } },
 	)
-	if (!state) throw forbidden("that sign-in attempt is no longer valid")
+	if (!state) throw signInRefused("expired", "that sign-in attempt is no longer valid")
 
 	const endpoints = await endpointsFor(provider)
 	const token = await exchangeCode(provider, endpoints, code, state.codeVerifier)
@@ -468,20 +504,22 @@ async function oauthCallback(req: Request, providerId: string): Promise<Response
 
 	// Linking an extra sign-in method to the account that started the flow.
 	if (state.linkUserId) {
-		const session = await readSession(req)
-		if (!session || session.sub !== state.linkUserId) {
-			throw forbidden("sign in again before linking another sign-in method")
+		// The session may have been ended since the flow started, for example by
+		// a password reset that was meant to lock its holder out.
+		const linker = await activeUser(await readSession(req))
+		if (!linker || linker._id !== state.linkUserId) {
+			throw signInRefused("expired", "sign in again before linking another sign-in method")
 		}
 		const owner = await findLinkedUser(provider.id, profile.id)
 		if (owner && owner._id !== state.linkUserId) {
-			throw forbidden(`that ${oauthLabel(provider)} account is already linked to another user`)
+			throw signInRefused("taken", `that ${oauthLabel(provider)} account is already linked to another user`)
 		}
 		await collection.updateOne(
 			{ _id: state.linkUserId },
 			{ $addToSet: { identities: key }, $set: { updatedAt: new Date() } },
 		)
 		await recordAudit({
-			actorId: state.linkUserId, actorRole: session.role, action: "auth.identity.link",
+			actorId: state.linkUserId, actorRole: linker.role, action: "auth.identity.link",
 			targetType: "user", targetId: state.linkUserId, meta: { provider: provider.id }, ipHash,
 		})
 		return redirectTo(`/console/settings?linked=${encodeURIComponent(provider.id)}`, [oauthStateCookie("", 0)])
@@ -491,15 +529,16 @@ async function oauthCallback(req: Request, providerId: string): Promise<Response
 	let user = await findLinkedUser(provider.id, profile.id)
 	if (!user) {
 		if (!(await registrationOpen())) {
-			throw forbidden(`this ${oauthLabel(provider)} account is not linked to a user`)
+			throw signInRefused("not_linked", `this ${oauthLabel(provider)} account is not linked to a user`)
 		}
 		let username = (profile.login || profile.name || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32)
 		if (username.length < 3) username = `${provider.id}-${randomHex(4)}`
-		if (reservedUsername(username) || await findUserByUsername(username)) username = `${username}-${randomHex(3)}`
+		if (reservedUsername(username) || await usernameTaken(username)) username = `${username}-${randomHex(3)}`
 		let email = profile.email || (provider.email ? await provider.email(token).catch(() => "") : "")
 		// Emails are unique; another account owning this address is not a
-		// reason to refuse sign-up, and never a reason to link.
-		if (email && await collection.findOne({ email })) email = ""
+		// reason to refuse sign-up, and never a reason to link. Neither is an
+		// address this gateway would not accept, like olena@intranet.
+		if (!isEmail(email) || await emailTaken(email)) email = ""
 		const site = await getSiteSettings()
 		const created = await createUser({
 			username,
@@ -521,7 +560,7 @@ async function oauthCallback(req: Request, providerId: string): Promise<Response
 		})
 	}
 
-	if (user.status !== "enabled") throw forbidden("this account is not active")
+	if (user.status !== "enabled") throw signInRefused("inactive", "this account is not active")
 
 	const session = await createSession(user)
 	await collection.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } })
@@ -538,6 +577,29 @@ async function oauthCallback(req: Request, providerId: string): Promise<Response
 		...sessionCookies(session.token, session.csrf),
 		oauthStateCookie("", 0),
 	])
+}
+
+/**
+ * Where a provider flow that went nowhere ends, up to the reason code. Someone
+ * who is signed in was linking a method, and the sign-in page would send them
+ * straight on without a word.
+ */
+async function returnPage(req: Request): Promise<string> {
+	const user = await readSession(req).then(activeUser).catch(() => null)
+	return user ? "/console/settings?link_error=" : "/login?error="
+}
+
+/**
+ * Provider sign-in happens in the address bar, so an error answered as JSON
+ * left people on a page of raw text with no way back. Null when nobody is
+ * looking.
+ */
+async function signInErrorPage(req: Request, cause: unknown): Promise<Response | null> {
+	if (!(req.headers.get("accept") ?? "").includes("text/html")) return null
+	const error = GatewayError.from(cause)
+	const reason = typeof error.details?.reason === "string" ? error.details.reason
+		: error.status === 429 ? "rate_limited" : error.status >= 500 ? "unavailable" : "failed"
+	return redirectTo(await returnPage(req) + reason)
 }
 
 /** Sign-in methods for the login page, and per-user link state for settings. */
@@ -577,10 +639,13 @@ async function unlinkProvider(req: Request): Promise<Response> {
 		throw forbidden("this account is not active")
 	}
 	const remaining = (user.identities ?? []).filter((entry) => !entry.startsWith(providerId + ":"))
-	const keepsGithub = providerId !== "github" && Boolean(user.githubId)
+	// A provider without credentials here is not a way back in, linked or not.
+	const usable = (id: string) => OAUTH_PROVIDERS.some((provider) => provider.id === id && oauthConfigured(provider))
+	const keepsProvider = remaining.some((entry) => usable(entry.split(":")[0])) ||
+		(providerId !== "github" && Boolean(user.githubId) && usable("github"))
 	const canPassword = Boolean(user.passwordHash) || (config.rootPassword !== "" && user.username === config.rootUsername)
 	// Never strand an account with no way back in.
-	if (!canPassword && remaining.length === 0 && !keepsGithub) {
+	if (!canPassword && !keepsProvider) {
 		throw invalidRequest("set a password or link another method before removing your last sign-in method")
 	}
 	// An empty array would collide with other empty arrays in the unique
@@ -623,6 +688,7 @@ export async function handleAuthRequest(req: Request, segments: string[]): Promi
 		}
 		throw invalidRequest(`no auth route for ${method} /${segments.join("/")}`)
 	} catch (error) {
-		return errorResponse(error, "openai", {})
+		const page = method === "GET" && oauthProvider(head) ? await signInErrorPage(req, error) : null
+		return page ?? errorResponse(error, "openai", {})
 	}
 }

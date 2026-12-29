@@ -202,6 +202,15 @@
 	animation: cat-says 1.4s ease-out forwards;
 }
 
+/* The same bubble over the 3D cat, which has no element of its own. */
+.depth-says {
+	position: absolute;
+	z-index: 6;
+	width: 0;
+	height: 0;
+	pointer-events: none;
+}
+
 .cat-says::after {
 	content: "";
 	position: absolute;

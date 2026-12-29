@@ -7,7 +7,7 @@ export async function POST(req: Request): Promise<Response> {
 	// Provider-side web search. Billed as a chat completion plus whatever tool
 	// surcharge the pricing table carries for the model (see docs/COST.md).
 	return await handleRelayRequest(req, {
-		endpoint: "chat",
+		endpoint: "search",
 		clientDialect: "openai",
 		chat: false,
 	})

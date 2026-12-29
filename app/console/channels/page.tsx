@@ -3,7 +3,7 @@ import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { ArrowDown, ArrowUp, FlaskConical, KeyRound, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react"
 import { Dialog, useConfirm, useToast } from "../../components/interface.tsx"
-import { matchesSearch } from "../../../lib/console/client-utils.ts"
+import { matchesSearch, moveByOne } from "../../../lib/console/client-utils.ts"
 import { api, messageOf } from "../api.ts"
 import {
 	Callout,
@@ -106,6 +106,7 @@ export default function ChannelsPage() {
 		const open = () => {
 			if (window.location.hash !== "#create") return
 			setForm(BLANK)
+			setFormError("")
 			history.replaceState(null, "", window.location.pathname + window.location.search)
 		}
 		open()
@@ -126,11 +127,12 @@ export default function ChannelsPage() {
 		onError("")
 		try {
 			await action()
-			list.reload()
 			if (done) notify(done)
 		} catch (cause) {
 			onError(messageOf(cause))
 		} finally {
+			// After a failure as well: several requests may have gone through before it.
+			list.reload()
 			setBusy(false)
 		}
 	}
@@ -171,22 +173,18 @@ export default function ChannelsPage() {
 			setForm(null)
 		}, `${channel.name} deleted.`)
 	}
-	/** Swaps places with the neighbour, so nothing else in the order moves. */
 	function move(channel: Channel, by: -1 | 1) {
-		const other = all[all.indexOf(channel) + by]
-		if (!other) return
-		const same = other.priority === channel.priority
 		void run(async () => {
-			await api.patch("/api/admin/channels/" + channel._id, { priority: same ? Math.max(0, channel.priority - by) : other.priority })
-			if (!same) await api.patch("/api/admin/channels/" + other._id, { priority: channel.priority })
+			for (const { _id, priority } of moveByOne(all, all.indexOf(channel), by)) await api.patch("/api/admin/channels/" + _id, { priority })
 		}, "")
 	}
 	async function test(targets: Channel[]) {
 		if (targets.length > 1 && !(await confirm({ title: `Test ${targets.length} channels?`, description: "Each gets one real request for a single token, which your providers may bill.", action: "Run tests" }))) return
 		setError("")
-		for (const channel of targets) {
+		// A failed test can switch a channel off, so the list is read again after.
+		void Promise.all(targets.map((channel) => {
 			setTesting((current) => new Set(current).add(channel._id))
-			void api.post<{ result: Probe }>(`/api/admin/channels/${channel._id}/test`)
+			return api.post<{ result: Probe }>(`/api/admin/channels/${channel._id}/test`)
 				.then(({ result }) => {
 					setProbes((current) => ({ ...current, [channel._id]: result }))
 					if (targets.length === 1) notify(result.ok ? `${channel.name} answered${result.elapsedMs ? ` in ${formatNumber(result.elapsedMs)} ms` : ""}.` : `${channel.name} failed: ${result.detail ?? "no answer"}`, result.ok ? "ok" : "bad")
@@ -197,7 +195,17 @@ export default function ChannelsPage() {
 					next.delete(channel._id)
 					return next
 				}))
-		}
+		})).then(list.reload)
+	}
+	/** A new channel's address and models follow the provider until somebody types their own. */
+	const pickType = (type: string) => {
+		if (!form) return
+		const was = PRESETS[form.type], now = PRESETS[type]
+		set({
+			type,
+			...(!form.id && form.baseUrl === (was?.url ?? "") ? { baseUrl: now?.url ?? "" } : {}),
+			...(!form.id && form.models === (was?.models ?? "") ? { models: now?.models ?? "" } : {}),
+		})
 	}
 	const set = (patch: Partial<Form>) => setForm((current) => (current ? { ...current, ...patch } : current))
 	const editing = form?.id ? all.find((channel) => channel._id === form.id) : undefined
@@ -277,7 +285,7 @@ export default function ChannelsPage() {
 						{all.length ? (
 							<button className="btn btn-small" type="button" onClick={() => { setQuery(""); setState("all") }}>Clear filters</button>
 						) : (
-							<button className="btn btn-primary" type="button" onClick={() => setForm(BLANK)}><Plus size={16} />Connect a provider</button>
+							<button className="btn btn-primary" type="button" onClick={() => { setForm(BLANK); setFormError("") }}><Plus size={16} />Connect a provider</button>
 						)}
 					</Empty>
 				)}
@@ -292,7 +300,7 @@ export default function ChannelsPage() {
 							{!form.id ? (
 								<div className="provider-presets" role="group" aria-label="Start from a provider">
 									{Object.keys(PRESETS).map((type) => (
-										<button key={type} type="button" className={"pref-choice"} aria-pressed={form.type === type} onClick={() => set({ type, baseUrl: PRESETS[type].url, models: form.models || PRESETS[type].models, name: !form.name || /^[a-z]+-primary$/.test(form.name) ? type + "-primary" : form.name })}>{type}</button>
+										<button key={type} type="button" className={"pref-choice"} aria-pressed={form.type === type} onClick={() => set({ type, baseUrl: PRESETS[type].url, models: form.models === (PRESETS[form.type]?.models ?? "") ? PRESETS[type].models : form.models, name: !form.name || /^[a-z]+-primary$/.test(form.name) ? type + "-primary" : form.name })}>{type}</button>
 									))}
 								</div>
 							) : null}
@@ -303,7 +311,7 @@ export default function ChannelsPage() {
 								</div>
 								<div className="field">
 									<label htmlFor="ch-type">Provider</label>
-									<select id="ch-type" value={form.type} onChange={(event) => set({ type: event.target.value })}>
+									<select id="ch-type" value={form.type} onChange={(event) => pickType(event.target.value)}>
 										<optgroup label="Chat">{CHAT.map((value) => <option key={value}>{value}</option>)}</optgroup>
 										<optgroup label="Images, music and video">{MEDIA.map((value) => <option key={value}>{value}</option>)}</optgroup>
 									</select>

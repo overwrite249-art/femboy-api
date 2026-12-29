@@ -21,7 +21,7 @@ import type { ChannelDoc } from "../db/types.ts"
 import { ErrorCode, GatewayError, isRetryableStatus } from "../http/errors.ts"
 import { backoffDelayMs, Deadline, sleep } from "../util/time.ts"
 import { recordChannelOutcome } from "./health.ts"
-import { markKeyFailure, markKeyUsed, pickChannelKey } from "./keys.ts"
+import { hasUntriedKey, markKeyFailure, markKeyUsed, pickChannelKey } from "./keys.ts"
 import type { SelectedKey } from "./keys.ts"
 import { selectChannel } from "./index.ts"
 import type { ResolvedModel } from "./mapping.ts"
@@ -72,11 +72,49 @@ export function shouldRetryError(error: GatewayError): boolean {
 	return error.retryable === true
 }
 
+/** Statuses with which a provider refuses the request rather than fails it. */
+const REQUEST_FAULTS = new Set([400, 404, 413, 422])
+
+/** Statuses that condemn the credential rather than the provider behind it. */
+const KEY_FAULTS = new Set([401, 402, 403, 429])
+
+/**
+ * Whether a failure says anything about the channel's health.
+ *
+ * A bad parameter, an unknown model or an oversized body fails on every
+ * channel alike. Counting those would let one caller with a malformed request
+ * open the breaker, and disable the channel, for everybody else.
+ */
+function isChannelFault(failure: GatewayError): boolean {
+	if (failure.status === 499 || failure.code === ErrorCode.INVALID_REQUEST) return false
+	return !REQUEST_FAULTS.has(failure.upstreamStatus ?? 0)
+}
+
+/**
+ * The caller's view of an address the SSRF guard refused.
+ *
+ * The guard's own message names the host, which is routing topology, and its
+ * 403 reads as the caller lacking permission. The refusal stands; only this
+ * channel is unusable, so the next one is tried.
+ */
+function attemptError(error: unknown): GatewayError {
+	const failure = GatewayError.from(error)
+	if (failure.code !== ErrorCode.SSRF_BLOCKED) return failure
+	return new GatewayError({
+		code: ErrorCode.SSRF_BLOCKED,
+		status: 502,
+		message: "the upstream provider address could not be used",
+		retryable: true,
+		cause: error,
+	})
+}
+
 /**
  * Runs `attempt` against successive channels until one succeeds.
  *
  * A channel that fails is excluded from later attempts, and its failure is
- * recorded so the breaker can take it out of rotation for everyone else.
+ * recorded so the breaker can take it out of rotation for everyone else. If
+ * only its key was at fault, it stays eligible while it has another.
  */
 export async function withChannelRetry<T>(
 	request: RetryRequest,
@@ -140,19 +178,20 @@ export async function withChannelRetry<T>(
 			await markKeyUsed(key.keyId)
 			return { value, attempts: i + 1, channelId, model: selection.model }
 		} catch (error) {
-			const failure = GatewayError.from(error)
+			const failure = attemptError(error)
 			lastError = failure
 
-			// A client abort says nothing about the channel's health.
-			if (failure.status !== 499) {
+			if (isChannelFault(failure)) {
 				await recordChannelOutcome(channelId, false)
 				await markKeyFailure(key.keyId)
 			}
 
 			if (!shouldRetryError(failure)) throw failure
 
-			triedChannels.push(channelId)
 			triedKeys.push(key.fingerprint)
+			if (!KEY_FAULTS.has(failure.upstreamStatus ?? 0) || !(await hasUntriedKey(channelId, triedKeys))) {
+				triedChannels.push(channelId)
+			}
 
 			const isLast = i === maxAttempts - 1
 			if (isLast || deadline.expired) throw failure

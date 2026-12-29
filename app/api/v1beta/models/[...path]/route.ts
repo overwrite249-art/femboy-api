@@ -29,8 +29,9 @@ function parse(segments: string[]): { model: string; endpoint: Endpoint; stream:
 		case "countTokens":
 			return { model, endpoint: "countTokens", stream: false }
 		case "embedContent":
-		case "batchEmbedContents":
 			return { model, endpoint: "embeddings", stream: false }
+		case "batchEmbedContents":
+			return { model, endpoint: "embeddings.batch", stream: false }
 		default:
 			throw notFound(`unsupported method "${method}"`)
 	}

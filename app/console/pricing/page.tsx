@@ -101,7 +101,8 @@ export default function PricingPage() {
 
 	const card = rows.find((row) => row.model === plain(sample.model))
 	const ratio = groups.data?.groupRatios.find((row) => row._id === (sample.group || "default"))?.ratio ?? 1
-	const estimate = card ? ((Number(sample.input) * card.in + Number(sample.output) * card.out) / 1_000_000 + (card.perCall ?? 0)) * ratio : null
+	// The flat fee is charged in full, whatever the group (docs/COST.md).
+	const estimate = card ? ((Number(sample.input) * card.in + Number(sample.output) * card.out) / 1_000_000) * ratio + (card.perCall ?? 0) : null
 
 	return (
 		<>

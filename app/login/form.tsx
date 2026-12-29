@@ -8,6 +8,8 @@ import { ArrowLeft, Eye, EyeOff } from "lucide-react"
 import { Brand, ThemePicker } from "../components/interface.tsx"
 import { PROVIDER_TINT, ProviderIcon } from "../components/provider-icons.tsx"
 import { Cat } from "../components/cats.tsx"
+import { SoftImage } from "../components/depth.tsx"
+import { signInError } from "../../lib/console/sign-in-errors.ts"
 import { safeRedirect } from "../../lib/http/redirect.ts"
 
 export default function LoginForm({
@@ -70,6 +72,8 @@ export default function LoginForm({
 				),
 			})
 			if (response.ok) {
+				// Stays busy: the console takes a moment to open, and a second
+				// press meanwhile would sign in twice or sign up again.
 				router.replace(next)
 				return
 			}
@@ -84,9 +88,8 @@ export default function LoginForm({
 			setError(message)
 		} catch {
 			setError("the gateway could not be reached")
-		} finally {
-			setBusy(false)
 		}
+		setBusy(false)
 	}
 
 	return (
@@ -111,13 +114,7 @@ export default function LoginForm({
 				</div>
 				<figure className="auth-art-figure" aria-hidden="true">
 					<Cat className="cat-on-rack" pose="loaf" color="ginger" />
-					<img
-						src="/images/coat-rack.webp"
-						alt=""
-						width={438}
-						height={760}
-						decoding="async"
-					/>
+					<SoftImage src="/images/coat-rack.webp" width={438} height={760} puff={0.72} turn={0.6} eager />
 				</figure>
 			</div>
 			<div className="auth-panel">
@@ -136,7 +133,7 @@ export default function LoginForm({
 					{params.get("changed") && !error ? <p className="auth-ok" role="status">Password saved. Sign in with the new one.</p> : null}
 					{error || oauthError ? (
 						<div className="auth-error" role="alert">
-							{error || "That sign-in did not complete. Try again or use your password."}
+							{error || signInError(oauthError ?? "")}
 						</div>
 					) : null}
 					{showPassword ? (

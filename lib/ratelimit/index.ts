@@ -164,6 +164,10 @@ export async function chargeTokenBudget(identity: Identity, extraTokens: number)
 /**
  * Sliding window of successful requests. This is the limiter that actually
  * stops abuse: errors are cheap to produce, successes are not.
+ *
+ * The slot is taken before the outcome is known, so that concurrent requests
+ * cannot all slip past the limit. A request that then fails has to give it
+ * back with `releaseSuccessSlot`.
  */
 export async function enforceSuccessWindow(identity: Identity, requestId: string): Promise<void> {
 	const limit = config.defaultSuccessPerWindow
@@ -181,6 +185,13 @@ export async function enforceSuccessWindow(identity: Identity, requestId: string
 			config.defaultWindowSec,
 		)
 	}
+}
+
+/** Gives back the slot of a request that did not succeed. */
+export async function releaseSuccessSlot(identity: Identity, requestId: string): Promise<void> {
+	if (config.defaultSuccessPerWindow <= 0) return
+	// Best effort: the slot leaves the window by itself.
+	await redisCommand(["ZREM", K.successWindow(identity.userId), requestId]).catch(() => undefined)
 }
 
 export type ConcurrencyLease = { release: () => Promise<void> }

@@ -22,7 +22,7 @@ async function main(): Promise<void> {
 	console.log(`Database: ${config.mongoDb}`)
 	const result = await partitionMaintenance()
 	console.log(`Buckets prepared: ${(result.buckets as string[]).join(", ")}`)
-	console.log(`Indexes ensured: ${result.created as number}`)
+	console.log(`Indexes ensured: ${result.indexes as number} collections`)
 	process.exit(0)
 }
 

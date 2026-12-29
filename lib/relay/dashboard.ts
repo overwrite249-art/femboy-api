@@ -22,7 +22,7 @@ import { config } from "../config/env.ts"
 import { users } from "../db/index.ts"
 import { GatewayError } from "../http/errors.ts"
 import { errorResponse, jsonResponse } from "../http/respond.ts"
-import { currentBalance } from "../quota/index.ts"
+import { currentBalance, hydrateTokenQuota } from "../quota/index.ts"
 
 function perUnit(): number {
 	return Math.max(1, config.quotaPerUnit)
@@ -34,8 +34,12 @@ export async function handleBillingSubscription(req: Request): Promise<Response>
 		const auth = await authenticate(req)
 		requestId = auth.requestId
 		const identity = auth.identity
-		const balance = await currentBalance(identity)
-		const usd = identity.unlimitedQuota ? 1_000_000 : balance / perUnit()
+		// "Unlimited" only means the key has no cap of its own; the account's
+		// balance always applies, and a capped key stops at whichever is lower.
+		const balance = identity.unlimitedQuota
+			? await currentBalance(identity)
+			: Math.min(await currentBalance(identity), await hydrateTokenQuota(identity.tokenId))
+		const usd = balance / perUnit()
 
 		return jsonResponse(
 			{

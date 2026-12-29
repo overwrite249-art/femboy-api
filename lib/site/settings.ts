@@ -243,33 +243,49 @@ export function normalizeSiteSettings(input: unknown, base: SiteSettings = DEFAU
 
 // --------------------------------------------------------------------- store
 
-let cache: { at: number; value: SiteSettings } | null = null
+/** `known` is false while the value is only a stand-in for a failed read. */
+let cache: { at: number; value: SiteSettings; known: boolean } | null = null
 
 export function clearSiteSettingsCache(): void {
 	cache = null
 }
 
+/** What is stored right now. Throws when the database cannot answer. */
+export async function storedSiteSettings(): Promise<SiteSettings> {
+	const row = await (await settings()).findOne({ _id: SITE_SETTINGS_KEY })
+	const value = normalizeSiteSettings(row?.value)
+	cache = { at: Date.now(), value, known: true }
+	return value
+}
+
 /** Never throws: a database hiccup renders the defaults, not an error page. */
 export async function getSiteSettings(): Promise<SiteSettings> {
 	if (cache && Date.now() - cache.at < CACHE_MS) return cache.value
-	let value = DEFAULT_SITE_SETTINGS
 	try {
-		const row = await (await settings()).findOne({ _id: SITE_SETTINGS_KEY })
-		value = normalizeSiteSettings(row?.value)
+		return await storedSiteSettings()
 	} catch {
-		value = cache?.value ?? DEFAULT_SITE_SETTINGS
+		const value = cache?.value ?? DEFAULT_SITE_SETTINGS
+		cache = { at: Date.now(), value, known: cache?.known ?? false }
+		return value
 	}
-	cache = { at: Date.now(), value }
-	return value
+}
+
+/**
+ * For decisions rather than display. The stand-in defaults are fine for a page
+ * title, but as an answer they would open sign-up and end maintenance for as
+ * long as they stay cached, so they are read again here.
+ */
+async function knownSiteSettings(): Promise<SiteSettings> {
+	const value = await getSiteSettings()
+	return cache?.known ? value : await storedSiteSettings()
 }
 
 /** Merges a partial update over the current settings, validating strictly. */
 export async function updateSiteSettings(patch: unknown): Promise<SiteSettings> {
 	// Merge over what is stored now, not a cached copy: another instance may
 	// have saved a different section seconds ago, and it must survive this one.
-	clearSiteSettingsCache()
-	const current = await getSiteSettings()
-	const next = normalizeSiteSettings(patch, current, true)
+	// A failed read ends the update, or it would write defaults over the rest.
+	const next = normalizeSiteSettings(patch, await storedSiteSettings(), true)
 	await (await settings()).updateOne(
 		{ _id: SITE_SETTINGS_KEY },
 		{ $set: { value: next, updatedAt: new Date() } },
@@ -279,9 +295,11 @@ export async function updateSiteSettings(patch: unknown): Promise<SiteSettings> 
 	return next
 }
 
-/** Whether self-registration (password or OAuth) may create accounts now. */
+/** Whether self-registration (password or OAuth) may create accounts now. Closed when nobody can tell. */
 export async function registrationOpen(): Promise<boolean> {
-	const mode = (await getSiteSettings()).access.registration
+	const site = await knownSiteSettings().catch(() => null)
+	if (!site) return false
+	const mode = site.access.registration
 	if (mode === "open") return true
 	if (mode === "closed") return false
 	return config.registrationEnabled
@@ -308,7 +326,7 @@ export async function publicSiteSettings() {
  */
 export async function assertServiceOpen(role: string): Promise<void> {
 	if (role === "admin" || role === "root") return
-	const site = await getSiteSettings()
+	const site = await knownSiteSettings().catch(getSiteSettings)
 	if (!site.maintenance.enabled) return
 	throw new GatewayError({
 		code: ErrorCode.SERVICE_UNAVAILABLE,

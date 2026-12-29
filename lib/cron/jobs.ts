@@ -57,16 +57,19 @@ export async function rollupUsage(): Promise<Record<string, unknown>> {
 	const { from, to } = rollupRange(monthBucket())
 	const rows = await (await usageRollups()).find({ scope: "user", bucket: { $gte: from, $lt: to } })
 
+	// One row per account per hour, so accounts are counted by key.
+	const accounts = new Set<string>()
 	let requests = 0
 	let errors = 0
 	let quota = 0
 	for (const row of rows) {
 		if (typeof row.bucket !== "string") continue
+		accounts.add(row.key)
 		requests += Number(row.requests) || 0
 		errors += Number(row.errors) || 0
 		quota += Number(row.quota) || 0
 	}
-	return { ...drained, accounts: rows.length, requests, errors, quota }
+	return { ...drained, accounts: accounts.size, requests, errors, quota }
 }
 
 /**
@@ -99,10 +102,13 @@ export async function expireTokens(): Promise<Record<string, unknown>> {
 		const expiresAt = token.expiresAt
 		if (!expiresAt) continue
 		if (new Date(expiresAt as Date).getTime() > now) continue
-		await collection.updateOne(
-			{ _id: token._id },
+		// Only while the expiry is the one just read: an operator may have
+		// extended the key since.
+		const { matchedCount } = await collection.updateOne(
+			{ _id: token._id, status: "enabled", expiresAt },
 			{ $set: { status: "disabled", updatedAt: new Date() } },
 		)
+		if (!matchedCount) continue
 		await invalidateTokenCache(token.keyPrefix)
 		expired++
 	}

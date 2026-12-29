@@ -119,9 +119,9 @@ test("anthropic tool calls become their own blocks after the text block", () => 
 	)
 	assert.equal((jsonDelta?.delta as Record<string, unknown>).partial_json, '{"a":1}')
 
-	// Both blocks are closed, and the stop reason reflects the tool call.
+	// Both blocks are closed in order, and the stop reason reflects the tool call.
 	const stops = payloads.filter((p) => p?.type === "content_block_stop").map((p) => p?.index)
-	assert.deepEqual(stops, [1, 0])
+	assert.deepEqual(stops, [0, 1])
 	const messageDelta = payloads.find((p) => p?.type === "message_delta")
 	assert.equal((messageDelta?.delta as Record<string, unknown>).stop_reason, "tool_use")
 })

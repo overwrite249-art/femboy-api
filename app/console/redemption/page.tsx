@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 import type { FormEvent } from "react"
 import { Ban, Download, Gift, Plus } from "lucide-react"
 import { CopyButton, Dialog, useConfirm, useToast } from "../../components/interface.tsx"
+import { expiryFrom } from "../../../lib/console/client-utils.ts"
 import { api, messageOf } from "../api.ts"
 import { AmountField, Callout, DataTable, Empty, ErrorNote, Loading, Money, PageHeader, Pager, Panel, Pill, RefreshButton, Segmented, formatDate, formatUsd, quotaToUsd, statusTone, useApi, withQuery } from "../ui.tsx"
 
@@ -56,7 +57,7 @@ export default function RedemptionPage() {
 			const made = await api.post<{ batchId: string; codes: string[] }>("/api/admin/redemption", {
 				count: Number(form.count),
 				quota: form.quota,
-				expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
+				expiresAt: expiryFrom(form.expiresAt, true),
 			})
 			setFresh({ ...made, worth: form.quota })
 			setForm(null)
@@ -125,7 +126,7 @@ export default function RedemptionPage() {
 					<Empty spot={status === "all" && !batch ? "jar" : "box"} cat="ginger">
 						<h3>{status === "all" && !batch ? "No codes yet" : "Nothing in this state"}</h3>
 						<p>Make a few and send them to people. Each works once.</p>
-						{status === "all" && !batch ? <button type="button" className="btn btn-primary" onClick={() => setForm({ count: "5", quota: per, expiresAt: "" })}><Gift size={16} />Make codes</button> : null}
+						{status === "all" && !batch ? <button type="button" className="btn btn-primary" onClick={() => { setForm({ count: "5", quota: per, expiresAt: "" }); setFormError("") }}><Gift size={16} />Make codes</button> : null}
 					</Empty>
 				)}
 				{list.data ? <Pager page={page} size={SIZE} total={list.data.total} loading={list.loading} onPage={setPage} noun={list.data.total === 1 ? "code" : "codes"} /> : null}

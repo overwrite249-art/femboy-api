@@ -10,6 +10,7 @@ import {
 } from "lucide-react"
 import { CopyButton } from "../../components/interface.tsx"
 import { Quickstart, useOrigin } from "../quickstart.tsx"
+import { useSession } from "../session-context.tsx"
 import { Callout, PageHeader, Panel, Pill } from "../ui.tsx"
 const ENDPOINTS = [
 	[
@@ -40,6 +41,8 @@ const ENDPOINTS = [
 ]
 export default function DocsPage() {
 	const origin = useOrigin()
+	const role = useSession()?.role
+	const staff = role === "admin" || role === "root"
 	return (
 		<>
 			<PageHeader
@@ -85,9 +88,9 @@ export default function DocsPage() {
 								model calls. Never place API keys in public client bundles,
 								URLs, source control, or screenshots.
 							</p>
-							<Link className="subtle-link" href="/console/tokens">
+							<Link className="subtle-link" href={staff ? "/console/tokens" : "/console/account"}>
 								<KeyRound size={16} />
-								Manage gateway keys <ArrowRight size={15} />
+								{staff ? "Manage gateway keys" : "Your gateway keys"} <ArrowRight size={15} />
 							</Link>
 						</Panel>
 					</section>
@@ -161,7 +164,7 @@ export default function DocsPage() {
 						<p>
 							For longer or streaming requests, use an SDK rather than the
 							browser playground. The playground intentionally caps output at
-							2,048 tokens, waits up to 60 seconds, and limits displayed
+							4,096 tokens, waits up to two minutes, and limits displayed
 							responses to 1 MiB.
 						</p>
 						<p>

@@ -117,10 +117,11 @@ export async function renameOwnKey(context: AdminContext, id: string, body: Reco
 	return await updateToken(id, { name: body.name })
 }
 
-export async function deleteOwnKey(context: AdminContext, id: string): Promise<void> {
+export async function deleteOwnKey(context: AdminContext, id: string): Promise<{ name: string }> {
 	assertSession(context)
-	await ownToken(context, id)
+	const { name } = await ownToken(context, id)
 	await deleteToken(id)
+	return { name }
 }
 
 export async function changeOwnPassword(context: AdminContext, body: Record<string, unknown>): Promise<void> {

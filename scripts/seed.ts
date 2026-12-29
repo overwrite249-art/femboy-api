@@ -83,6 +83,11 @@ async function main(): Promise<void> {
 		console.log("console password set")
 	}
 
+	// Looked up before the relay key is minted: channel names are unique, and
+	// failing on the second run left behind a live key that was never shown.
+	const channelName = env("SEED_CHANNEL_NAME", `${channelType} (seeded)`)
+	const existingChannel = await (await channels()).findOne({ name: channelName })
+
 	// -- relay key ---------------------------------------------------------
 	const generated = await generateApiKey()
 	const now = new Date()
@@ -107,10 +112,12 @@ async function main(): Promise<void> {
 	await (await tokens()).insertOne(token)
 
 	// -- channel -----------------------------------------------------------
-	if (providerKey) {
+	if (providerKey && existingChannel) {
+		console.log(`channel "${channelName}" already exists, leaving it and its keys alone`)
+	} else if (providerKey) {
 		const channel: ChannelDoc = {
 			_id: randomHex(12),
-			name: env("SEED_CHANNEL_NAME", `${channelType} (seeded)`),
+			name: channelName,
 			type: channelType as ChannelDoc["type"],
 			baseUrl,
 			status: "enabled",

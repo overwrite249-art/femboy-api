@@ -19,7 +19,11 @@
   --olive-text: #4c6e14;
   --lavender: #e2ddf0;
   --stitch: rgba(42, 37, 80, 0.26);
-  --lift: 0 1px 0 rgba(42, 37, 80, 0.05), 0 22px 40px -30px rgba(42, 37, 80, 0.55);
+  /* Everything on this page has a side as well as a face: --edge is the side
+     of paper and card, --ink-edge the side of anything navy. */
+  --edge: #f0cfd6;
+  --ink-edge: #15112f;
+  --lift: inset 0 2px 0 #fff, 0 7px 0 var(--edge), 0 9px 2px rgba(42, 37, 80, 0.12), 0 34px 44px -26px rgba(42, 37, 80, 0.5);
   --display: var(--font-gateway-display), Georgia, serif;
   --hand: var(--font-gateway-hand), cursive;
   color-scheme: light;
@@ -136,7 +140,8 @@
   color: var(--cream);
   font-weight: 800;
   font-size: 16px;
-  box-shadow: 0 3px 0 rgba(42, 37, 80, 0.3);
+  background-image: linear-gradient(#453d7d, var(--ink) 62%);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.25), 0 5px 0 var(--ink-edge), 0 12px 14px -6px rgba(60, 10, 40, 0.5);
   transition:
     transform 0.18s,
     box-shadow 0.18s;
@@ -144,7 +149,13 @@
 
 .navConsole:hover {
   transform: translateY(-1px);
-  box-shadow: 0 5px 0 rgba(42, 37, 80, 0.3);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.25), 0 6px 0 var(--ink-edge), 0 14px 16px -6px rgba(60, 10, 40, 0.5);
+}
+
+.navConsole:active {
+  transform: translateY(4px);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.15), 0 1px 0 var(--ink-edge);
+  transition-duration: 0.05s;
 }
 
 .menuToggle {
@@ -253,7 +264,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  gap: 20px 14px;
   margin-top: 36px;
 }
 
@@ -278,23 +289,39 @@
   background: var(--ink);
   color: var(--cream);
   border: 2px solid var(--ink);
-  box-shadow: 0 4px 0 rgba(42, 37, 80, 0.3);
+  background-image: linear-gradient(#453d7d, var(--ink) 62%);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.28), 0 7px 0 var(--ink-edge), 0 18px 22px -8px rgba(60, 10, 40, 0.55);
 }
 
 .primaryButton:hover {
   transform: translateY(-2px);
-  box-shadow: 0 6px 0 rgba(42, 37, 80, 0.3);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.28), 0 9px 0 var(--ink-edge), 0 24px 26px -10px rgba(60, 10, 40, 0.55);
+}
+
+/* Pressed: the key goes down into its own edge. */
+.primaryButton:active {
+  transform: translateY(6px);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.18), 0 1px 0 var(--ink-edge), 0 6px 8px -4px rgba(60, 10, 40, 0.5);
+  transition-duration: 0.05s;
 }
 
 .ghostButton {
   background: var(--cream);
   color: var(--ink);
   border: 2px solid var(--ink);
+  background-image: linear-gradient(#fff, #ffeef0);
+  box-shadow: inset 0 2px 0 #fff, 0 7px 0 var(--ink), 0 18px 22px -8px rgba(60, 10, 40, 0.45);
 }
 
 .ghostButton:hover {
-  background: #fff;
   transform: translateY(-2px);
+  box-shadow: inset 0 2px 0 #fff, 0 9px 0 var(--ink), 0 24px 26px -10px rgba(60, 10, 40, 0.45);
+}
+
+.ghostButton:active {
+  transform: translateY(6px);
+  box-shadow: inset 0 2px 0 #fff, 0 1px 0 var(--ink), 0 6px 8px -4px rgba(60, 10, 40, 0.45);
+  transition-duration: 0.05s;
 }
 
 .heroArt {
@@ -330,7 +357,7 @@
   background: var(--paper);
   color: var(--ink);
   transform: rotate(5deg);
-  box-shadow: 0 22px 34px -18px rgba(42, 37, 80, 0.55);
+  box-shadow: inset 0 2px 0 #fff, 0 5px 0 #e6c3c6, 0 6px 0 rgba(42, 37, 80, 0.25), 0 38px 40px -20px rgba(90, 10, 45, 0.6);
 }
 
 .tagString {
@@ -431,6 +458,42 @@
   user-select: none;
 }
 
+/* The 3D version of everything above; see app/depth/hero.ts. It covers the
+   hero, and the flat artwork steps back once its first frame is drawn. */
+.heroCanvas {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.hero[data-depth="on"] .heroSweater {
+  opacity: 0;
+  animation: none;
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.hero[data-depth="on"] .heroSweater:active {
+  cursor: grabbing;
+}
+
+.hero[data-depth="on"] .heroWordmark,
+.hero[data-depth="on"] > .heroRail,
+.hero[data-depth="on"] .heroArt::before,
+.hero[data-depth="on"] :global(.cat-on-tag) {
+  visibility: hidden;
+}
+
+.hero[data-depth="on"] .heroTag {
+  /* The end of the string, where it is tied to the sweater. */
+  transform-origin: calc(50% - 40px) -66px;
+  transform: translate(var(--carry, 0), var(--rise, 0)) perspective(900px) rotateX(var(--nod, 0deg))
+    rotateY(var(--turn, 0deg)) rotate(calc(5deg + var(--swing, 0deg)));
+}
+
 @keyframes sway {
   0%,
   100% {
@@ -443,8 +506,12 @@
 
 /* ---------------------------------------------------------- sections */
 
+/* Wider than its text and a little taller: skipping off-screen sections (see
+   "performance" below) also clips them, and edges and shadows need the room. */
 .section {
-  padding-top: 128px;
+  box-sizing: content-box;
+  padding: 128px 32px 64px;
+  margin-bottom: -64px;
 }
 
 .sectionHead {
@@ -834,6 +901,51 @@
   color: var(--cream);
   font-size: 15px;
   font-weight: 800;
+  background-image: linear-gradient(#453d7d, var(--ink) 62%);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.25), 0 4px 0 var(--ink-edge);
+}
+
+.resetButton:active {
+  transform: translateY(3px);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.15), 0 1px 0 var(--ink-edge);
+}
+
+/* The 3D version; see app/depth/rack.ts. It reaches past the rail on every
+   side so nothing that swings is cut off. */
+.rackCanvas {
+  position: absolute;
+  z-index: 1;
+  inset: -70px -40px -30px;
+  width: calc(100% + 80px);
+  height: calc(100% + 100px);
+  pointer-events: none;
+}
+
+.rail[data-depth="on"] .railBar,
+.rail[data-depth="on"] .courier,
+.rail[data-depth="on"] .hanger::before,
+.rail[data-depth="on"] :global(.cat-on-rail) {
+  visibility: hidden;
+}
+
+.rail[data-depth="on"] .hangers {
+  z-index: 2;
+}
+
+.rail[data-depth="on"] .garment {
+  opacity: 0;
+}
+
+.rail[data-depth="on"] .garmentButton {
+  transform: none;
+  animation: none;
+  filter: none;
+  opacity: 1;
+}
+
+.rail[data-depth="on"] .tag {
+  transform-origin: 50% -35px;
+  rotate: var(--swing, 0deg);
 }
 
 /* ----------------------------------------------------- care labels */
@@ -854,11 +966,11 @@
   border-radius: 18px;
   background: var(--paper);
   box-shadow: var(--lift);
-  transform: rotate(-1deg);
+  --lean: -1deg;
 }
 
 .label:nth-child(even) {
-  transform: rotate(0.8deg);
+  --lean: 0.8deg;
 }
 
 .label::after {
@@ -874,7 +986,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 20px 12px;
   margin-bottom: 26px;
 }
 
@@ -885,20 +997,22 @@
   display: grid;
   place-items: center;
   border: 2px solid var(--ink);
-  background: var(--blush-deep);
+  background-color: var(--blush-deep);
+  background-image: linear-gradient(rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0) 60%);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.9), inset 0 -4px 0 rgba(42, 37, 80, 0.12), 0 5px 0 var(--ink), 0 12px 12px -4px rgba(42, 37, 80, 0.35);
   color: var(--ink);
 }
 
 .label:nth-child(2) .labelIcon {
-  background: var(--olive-soft);
+  background-color: var(--olive-soft);
 }
 
 .label:nth-child(3) .labelIcon {
-  background: var(--lavender);
+  background-color: var(--lavender);
 }
 
 .label:nth-child(4) .labelIcon {
-  background: #ffe7c7;
+  background-color: #ffe7c7;
 }
 
 .labelIndex {
@@ -962,7 +1076,7 @@
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 18px 12px;
 }
 
 .providerList li {
@@ -975,7 +1089,15 @@
   background: var(--paper);
   font-size: 17px;
   font-weight: 800;
-  box-shadow: 0 3px 0 rgba(42, 37, 80, 0.14);
+  box-shadow: inset 0 2px 0 #fff, 0 6px 0 #c9bfe2, 0 7px 0 rgba(42, 37, 80, 0.2), 0 18px 18px -10px rgba(42, 37, 80, 0.45);
+  transition:
+    transform 0.25s cubic-bezier(0.3, 1.6, 0.5, 1),
+    box-shadow 0.25s;
+}
+
+.providerList li:not(:last-child):hover {
+  transform: translateY(4px);
+  box-shadow: inset 0 2px 0 #fff, 0 2px 0 #c9bfe2, 0 3px 0 rgba(42, 37, 80, 0.2), 0 8px 8px -6px rgba(42, 37, 80, 0.45);
 }
 
 .providerList li::before {
@@ -1023,15 +1145,29 @@
 }
 
 .ownershipArt {
+  position: relative;
+  overflow: hidden;
   display: grid;
   place-items: center;
   height: 220px;
   border-radius: 22px;
+  box-shadow: 0 2px 0 #fff;
   background-color: var(--blush-deep);
   background-image:
     linear-gradient(90deg, rgba(255, 255, 255, 0.42) 50%, transparent 50%),
     linear-gradient(rgba(255, 255, 255, 0.42) 50%, transparent 50%);
   background-size: 30px 30px;
+}
+
+/* A shelf cut into the card: the top edge throws a shadow into it. */
+.ownershipArt::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 14px 18px -10px rgba(42, 37, 80, 0.5), inset 8px 0 14px -10px rgba(42, 37, 80, 0.3), inset -8px 0 14px -10px rgba(42, 37, 80, 0.3);
+  pointer-events: none;
 }
 
 .ownershipCard:nth-child(2) .ownershipArt {
@@ -1102,6 +1238,7 @@
 }
 
 .developerCopy {
+  position: relative;
   min-width: 0;
 }
 
@@ -1155,7 +1292,8 @@
   overflow: hidden;
   background: var(--ink);
   color: var(--cream);
-  box-shadow: 0 34px 60px -34px rgba(42, 37, 80, 0.75);
+  border: 2px solid var(--ink-edge);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.22), 0 12px 0 var(--ink-edge), 0 52px 60px -30px rgba(42, 37, 80, 0.8);
 }
 
 .codeToolbar {
@@ -1163,7 +1301,8 @@
   align-items: center;
   gap: 14px;
   padding: 10px 12px 10px 20px;
-  background: #36305f;
+  background: linear-gradient(#4b4385, #36305f);
+  box-shadow: 0 2px 0 var(--ink-edge);
 }
 
 .codeDots {
@@ -1175,15 +1314,17 @@
   width: 11px;
   height: 11px;
   border-radius: 50%;
-  background: var(--coral);
+  background-color: var(--coral);
+  background-image: radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0) 45%);
+  box-shadow: inset 0 -2px 2px rgba(0, 0, 0, 0.25), 0 1px 0 var(--ink-edge);
 }
 
 .codeDots span:nth-child(2) {
-  background: #f6c37e;
+  background-color: #f6c37e;
 }
 
 .codeDots span:nth-child(3) {
-  background: #a9c95b;
+  background-color: #a9c95b;
 }
 
 .codeTabs {
@@ -1267,6 +1408,10 @@
   align-items: start;
 }
 
+.deployGrid > div {
+  position: relative;
+}
+
 .deployGrid .body {
   margin-top: 20px;
 }
@@ -1305,7 +1450,9 @@
   display: grid;
   place-items: center;
   border: 2.5px solid var(--ink);
-  background: var(--blush-deep);
+  background-color: var(--blush-deep);
+  background-image: radial-gradient(circle at 35% 22%, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0) 52%);
+  box-shadow: inset 0 -5px 0 rgba(42, 37, 80, 0.12), 0 6px 0 var(--ink), 0 16px 14px -6px rgba(42, 37, 80, 0.45);
   font-family: var(--display);
   font-size: 28px;
   color: var(--ink);
@@ -1320,11 +1467,11 @@
 }
 
 .setupSteps li:nth-child(2) .stepButton {
-  background: var(--olive-soft);
+  background-color: var(--olive-soft);
 }
 
 .setupSteps li:nth-child(3) .stepButton {
-  background: var(--lavender);
+  background-color: var(--lavender);
 }
 
 .setupSteps h3 {
@@ -1352,6 +1499,7 @@
 }
 
 .faqIntro {
+  position: relative;
   min-width: 0;
 }
 
@@ -1366,15 +1514,23 @@
 
 .faqList {
   display: grid;
-  gap: 12px;
+  gap: 17px;
   min-width: 0;
 }
 
 .faqList details {
   border-radius: 20px;
   background: var(--paper);
-  box-shadow: 0 2px 0 rgba(42, 37, 80, 0.08);
-  transition: box-shadow 0.2s;
+  box-shadow: inset 0 2px 0 #fff, 0 5px 0 var(--edge), 0 6px 0 rgba(42, 37, 80, 0.08);
+  transition:
+    box-shadow 0.25s,
+    transform 0.25s;
+}
+
+/* A drawer: it slides towards you a little before it opens. */
+.faqList details:not([open]):hover {
+  transform: translateY(-2px);
+  box-shadow: inset 0 2px 0 #fff, 0 7px 0 var(--edge), 0 8px 0 rgba(42, 37, 80, 0.08), 0 20px 22px -16px rgba(42, 37, 80, 0.45);
 }
 
 .faqList details[open] {
@@ -1436,6 +1592,19 @@
   flex-direction: column;
   align-items: center;
   text-align: center;
+}
+
+.closingInner {
+  position: relative;
+  /* In front of the canvas: the cat sits on the far edge of a button and its
+     shadow falls behind the label, not over it. */
+  z-index: 2;
+}
+
+.closing[data-depth="on"] > .heroRail,
+.closing[data-depth="on"] :global(.cat-on-buttons),
+.closing[data-depth="on"] :global(.cat-peek-footer) {
+  visibility: hidden;
 }
 
 .closingInner .display {
@@ -1690,7 +1859,7 @@
   }
 
   .section {
-    padding-top: 88px;
+    padding: 88px 20px 64px;
   }
 
   .providersBand,

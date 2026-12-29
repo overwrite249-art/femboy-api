@@ -144,8 +144,9 @@ async function loadIdentity(prefix: string): Promise<CacheEntry> {
 		userQuota: user.quota,
 		allowedIps: token.allowedIps ?? [],
 		allowedModels: token.allowedModels ?? [],
-		rpmLimit: token.rpmLimit ?? user.rpmLimit ?? config.defaultRpm,
-		tpmLimit: token.tpmLimit ?? user.tpmLimit ?? config.defaultTpm,
+		// A stored 0 on an account means "gateway default"; see updateUser().
+		rpmLimit: token.rpmLimit ?? (user.rpmLimit || config.defaultRpm),
+		tpmLimit: token.tpmLimit ?? (user.tpmLimit || config.defaultTpm),
 	}
 
 	const expiresAt = token.expiresAt ? new Date(token.expiresAt).getTime() : null
@@ -222,8 +223,8 @@ export async function authenticate(req: Request): Promise<AuthContext> {
 		group: currentToken.group || currentUser.group,
 		unlimitedQuota: currentToken.unlimitedQuota, tokenQuota: currentToken.quota, userQuota: currentUser.quota,
 		allowedIps: currentToken.allowedIps ?? [], allowedModels: currentToken.allowedModels ?? [],
-		rpmLimit: currentToken.rpmLimit ?? currentUser.rpmLimit ?? config.defaultRpm,
-		tpmLimit: currentToken.tpmLimit ?? currentUser.tpmLimit ?? config.defaultTpm,
+		rpmLimit: currentToken.rpmLimit ?? (currentUser.rpmLimit || config.defaultRpm),
+		tpmLimit: currentToken.tpmLimit ?? (currentUser.tpmLimit || config.defaultTpm),
 	}
 
 	if (identity.allowedIps.length > 0) {

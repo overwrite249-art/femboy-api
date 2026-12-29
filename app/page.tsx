@@ -16,6 +16,8 @@ import {
 import styles from "./landing.module.css";
 import { getSiteSettings } from "../lib/site/settings.ts";
 import { Cat, CatRoute, PeekingCat } from "./components/cats.tsx";
+import { ClosingDepth, HeroDepth, SoftImage } from "./components/depth.tsx";
+import { TiltField } from "./components/tilt.tsx";
 
 export async function generateMetadata() {
   const site = await getSiteSettings();
@@ -57,6 +59,8 @@ const ownership = [
     image: "/images/key-tag.webp",
     width: 560,
     height: 469,
+    puff: 0.62,
+    gloss: 0.3,
     text: "Provider credentials are encrypted before storage. Applications get their own gateway keys, scoped by model, expiry and address, so no app ever holds your upstream credential.",
   },
   {
@@ -64,6 +68,8 @@ const ownership = [
     image: "/images/coin-jar.webp",
     width: 560,
     height: 361,
+    puff: 0.6,
+    gloss: 0.55,
     text: "Every user has a balance and every key can carry its own limit. Quota is held before the call and settled against recorded usage, so a failed request costs nothing.",
   },
   {
@@ -71,6 +77,8 @@ const ownership = [
     image: "/images/wardrobe.webp",
     width: 620,
     height: 524,
+    puff: 0.4,
+    gloss: 0.15,
     text: "Vercel and MongoDB with an external maintenance scheduler. No separate Redis account needed, and the source and operational notes are there to read.",
   },
 ];
@@ -168,10 +176,12 @@ export default async function LandingPage() {
       <a className="skip-link" href="#landing-content">
         Skip to content
       </a>
+      <TiltField />
       <LandingNavigation links={links} repository={repository} />
       <main id="landing-content" tabIndex={-1}>
         <section className={styles.hero} aria-labelledby="hero-title">
-          <span className={styles.heroRail} aria-hidden="true" />
+          <span className={styles.heroRail} data-part="rail" aria-hidden="true" />
+          <HeroDepth className={styles.heroCanvas} tagSelector="[data-part='tag']" />
           <div className={`${styles.shell} ${styles.heroGrid}`}>
             <div className={styles.heroCopy}>
               {site.branding.tagline ? (
@@ -187,9 +197,11 @@ export default async function LandingPage() {
                 ) : null}
               </h1>
               {site.branding.heroDescription ? (
-                <p className={styles.lead}>{site.branding.heroDescription}</p>
+                <p className={styles.lead} data-part="lead">
+                  {site.branding.heroDescription}
+                </p>
               ) : null}
-              <div className={styles.heroActions}>
+              <div className={styles.heroActions} data-part="actions">
                 <Link href="/console" className={styles.primaryButton}>
                   Open console
                   <ArrowRight size={18} />
@@ -204,17 +216,19 @@ export default async function LandingPage() {
                 </a>
               </div>
             </div>
-            <div className={styles.heroArt}>
+            <div className={styles.heroArt} data-part="art">
               <img
                 className={styles.heroSweater}
+                data-part="sweater"
+                draggable={false}
                 src="/images/sweater.webp"
                 alt=""
                 width={652}
                 height={820}
                 fetchPriority="high"
               />
-              <div className={styles.heroTag}>
-                <Cat className="cat-on-tag" pose="sit" color="ginger" />
+              <div className={styles.heroTag} data-part="tag">
+                <Cat className="cat-on-tag" pose="sit" color="ginger" flat />
                 <span className={styles.tagString} aria-hidden="true" />
                 <span className={styles.tagHole} aria-hidden="true" />
                 <p className={styles.heroTagTitle}>{site.branding.siteName}</p>
@@ -241,7 +255,7 @@ export default async function LandingPage() {
               </div>
             </div>
           </div>
-          <p className={styles.heroWordmark} aria-hidden="true">
+          <p className={styles.heroWordmark} data-part="word" aria-hidden="true">
             {site.branding.siteName.split(" ")[0].slice(0, 12)}
           </p>
         </section>
@@ -284,7 +298,7 @@ export default async function LandingPage() {
           </div>
           <ol className={styles.labels}>
             {stages.map((stage, index) => (
-              <li className={styles.label} key={stage.name}>
+              <li className={styles.label} data-tilt="9" key={stage.name}>
                 <span className={styles.labelTop}>
                   <span className={styles.labelIcon} aria-hidden="true">
                     <stage.icon size={22} />
@@ -340,15 +354,14 @@ export default async function LandingPage() {
           </div>
           <div className={styles.ownership}>
             {ownership.map((item) => (
-              <section className={styles.ownershipCard} key={item.title}>
+              <section className={styles.ownershipCard} data-tilt="6" key={item.title}>
                 <div className={styles.ownershipArt}>
-                  <img
+                  <SoftImage
                     src={item.image}
-                    alt=""
                     width={item.width}
                     height={item.height}
-                    loading="lazy"
-                    decoding="async"
+                    puff={item.puff}
+                    gloss={item.gloss}
                   />
                 </div>
                 <h3>{item.title}</h3>
@@ -385,14 +398,12 @@ export default async function LandingPage() {
                 Read the API reference
                 <ArrowRight size={16} />
               </Link>
-              <img
+              <SoftImage
                 className={styles.desk}
                 src="/images/desk.webp"
-                alt=""
                 width={1100}
                 height={331}
-                loading="lazy"
-                decoding="async"
+                puff={0.5}
               />
             </div>
             <LandingExamples />
@@ -419,19 +430,17 @@ export default async function LandingPage() {
                 Open the deployment guide
                 <ArrowRight size={16} />
               </Link>
-              <img
+              <SoftImage
                 className={styles.yarn}
                 src="/images/yarn.webp"
-                alt=""
                 width={517}
                 height={560}
-                loading="lazy"
-                decoding="async"
+                puff={0.75}
               />
             </div>
             <ol className={styles.setupSteps}>
               {setupSteps.map((step, index) => (
-                <li key={step.title}>
+                <li data-tilt="4" key={step.title}>
                   <span className={styles.stepButton} aria-hidden="true">
                     {index + 1}
                   </span>
@@ -457,14 +466,12 @@ export default async function LandingPage() {
               <h2 id="faq-title" className={styles.title}>
                 before you deploy.
               </h2>
-              <img
+              <SoftImage
                 className={styles.faqHanger}
                 src="/images/hanger.webp"
-                alt=""
                 width={480}
                 height={398}
-                loading="lazy"
-                decoding="async"
+                puff={0.8} gloss={0.35} hangs
               />
             </div>
             <div className={styles.faqList}>
@@ -483,13 +490,14 @@ export default async function LandingPage() {
         ) : null}
 
         <section className={styles.closing} aria-labelledby="closing-title">
-          <span className={styles.heroRail} aria-hidden="true" />
+          <span className={styles.heroRail} data-part="rail" aria-hidden="true" />
+          <ClosingDepth className={styles.heroCanvas} />
           <div className={`${styles.shell} ${styles.closingInner}`}>
             <h2 id="closing-title" className={styles.display}>
               make it your gateway.
             </h2>
-            <div className={styles.heroActions} style={{ position: "relative" }}>
-              <CatRoute along="a" className="cat-on-buttons" color="cream" height={56} />
+            <div className={styles.heroActions} data-part="actions" style={{ position: "relative" }}>
+              <CatRoute along="a" className="cat-on-buttons" color="cream" height={56} flat />
               <Link href="/console" className={styles.primaryButton}>
                 Open console
                 <ArrowRight size={18} />

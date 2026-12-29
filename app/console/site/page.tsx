@@ -9,12 +9,14 @@
 import { useEffect, useRef, useState } from "react"
 import type { FormEvent, ReactNode } from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { Eye, Megaphone, RotateCcw, Save, Sparkles, UserPlus, Wrench } from "lucide-react"
 import { useConfirm, useToast } from "../../components/interface.tsx"
 import { Cat } from "../../components/cats.tsx"
-import { api } from "../api.ts"
+import { api, messageOf } from "../api.ts"
 import { useSession } from "../session-context.tsx"
 import { AmountField, Callout, ErrorNote, Loading, PageHeader, Panel, RefreshButton, useApi } from "../ui.tsx"
+import { changedFields, keepEdits } from "../../../lib/console/client-utils.ts"
 import type { SiteSettings } from "../../../lib/site/settings.ts"
 
 const ACCENTS: Array<[string, string, string]> = [
@@ -68,9 +70,12 @@ function Toggle(props: { id: string; checked: boolean; disabled?: boolean; onCha
 
 export default function SiteSettingsPage() {
 	const session = useSession()
+	const router = useRouter()
 	const root = session?.role === "root"
 	const resource = useApi<{ site: SiteSettings }>("/api/admin/site")
 	const [form, setForm] = useState<SiteSettings | null>(null)
+	/** What the server has, as far as this page knows. */
+	const [base, setBase] = useState<SiteSettings | null>(null)
 	const [error, setError] = useState("")
 	const [busy, setBusy] = useState(false)
 	const pending = useRef(false)
@@ -78,19 +83,23 @@ export default function SiteSettingsPage() {
 	const confirm = useConfirm()
 
 	useEffect(() => {
-		if (resource.data?.site) setForm(resource.data.site)
+		const site = resource.data?.site
+		if (!site) return
+		setForm((current) => (current && base ? keepEdits(current, base, site) : site))
+		setBase(site)
+		// Runs for new data only; `base` is what the edits were made on.
 	}, [resource.data])
 
 	function update<S extends keyof SiteSettings, K extends keyof SiteSettings[S]>(section: S, key: K, value: SiteSettings[S][K]) {
 		setForm((current) => (current ? { ...current, [section]: { ...current[section], [key]: value } } : current))
 	}
 
-	const dirty = Boolean(form && resource.data && JSON.stringify(form) !== JSON.stringify(resource.data.site))
+	const dirty = Boolean(form && base && Object.keys(changedFields(form, base)).length)
 
 	async function save(event?: FormEvent) {
 		event?.preventDefault()
-		if (!form || pending.current) return
-		if (form.maintenance.enabled && !resource.data?.site.maintenance.enabled) {
+		if (!form || !base || pending.current) return
+		if (form.maintenance.enabled && !base.maintenance.enabled) {
 			const ok = await confirm({
 				title: "Turn on maintenance mode?",
 				description: "Every ordinary user's API requests will get a 503 with your message until you turn it off. Admin and root keys keep working.",
@@ -103,12 +112,15 @@ export default function SiteSettingsPage() {
 		setBusy(true)
 		setError("")
 		try {
-			const saved = await api.patch<{ site: SiteSettings }>("/api/admin/site", form)
-			setForm(saved.site)
-			resource.reload()
+			// Only what was changed here: the rest may be newer on the server.
+			const { site } = await api.patch<{ site: SiteSettings }>("/api/admin/site", changedFields(form, base))
+			setForm((current) => (current ? keepEdits(current, form, site) : site))
+			setBase(site)
+			// The name in the sidebar and the banner come from the page's frame.
+			router.refresh()
 			notify("Site settings saved. Pages pick them up within a few seconds.")
 		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : "The settings could not be saved.")
+			setError(messageOf(cause))
 		} finally {
 			pending.current = false
 			setBusy(false)
@@ -120,7 +132,7 @@ export default function SiteSettingsPage() {
 			<PageHeader
 				eyebrow="system"
 				title="Site settings"
-				description="Branding, the announcement banner, sign-up, maintenance mode and what new visitors see first."
+				description={root ? "Branding, the announcement banner, sign-up, maintenance mode and what new visitors see first." : "Branding, the announcement banner and what new visitors see first. Sign-up and maintenance mode are up to root."}
 				actions={
 					<>
 						<RefreshButton onClick={resource.reload} loading={resource.loading} />
@@ -133,7 +145,7 @@ export default function SiteSettingsPage() {
 			/>
 			<ErrorNote message={error || resource.error} />
 			{!form ? (
-				<Loading rows={6} />
+				resource.loading ? <Loading rows={6} /> : null
 			) : (
 				<form className="site-form" onSubmit={save}>
 					<section className="section" style={{ position: "relative" }}>
@@ -223,48 +235,50 @@ export default function SiteSettingsPage() {
 						</Panel>
 					</section>
 
+					{/* Only root can save these, so nobody else is shown a form for them. */}
+					{root ? (
 					<div className="split section">
-						<Panel title="Sign-up and sign-in" note={root ? "Root only" : "Root only · read-only for you"}>
+						<Panel title="Sign-up and sign-in" note="Root only">
 							<div className="form-grid form-grid-single">
 								<Field id="registration" label="Who can create an account" hint="Applies to the password form and to new OAuth sign-ins.">
-									<select id="registration" value={form.access.registration} disabled={!root}
+									<select id="registration" value={form.access.registration}
 										onChange={(event) => update("access", "registration", event.target.value as SiteSettings["access"]["registration"])}>
 										<option value="env">Follow REGISTRATION_ENABLED</option>
 										<option value="open">Anyone</option>
 										<option value="closed">Nobody (invite only)</option>
 									</select>
 								</Field>
-								<AmountField label="Starting balance for new accounts" per={session?.quotaPerUnit || 500_000} disabled={!root}
+								<AmountField label="Starting balance for new accounts" per={session?.quotaPerUnit || 500_000}
 									units={form.access.newUserQuota}
 									onChange={(units) => update("access", "newUserQuota", units ?? 0)}
 									hint="Zero means new people need a credit code or a top-up before their first request." />
-								<Toggle id="selfServiceKeys" checked={form.access.selfServiceKeys} disabled={!root}
+								<Toggle id="selfServiceKeys" checked={form.access.selfServiceKeys}
 									onChange={(value) => update("access", "selfServiceKeys", value)}
 									label="People can create their own keys"
 									hint="From My account, up to 20 each, limited by their balance. Leave off if you hand out keys restricted to certain models." />
 								<Field id="newUserGroup" label="Group for new accounts" hint="Letters, digits, - and _.">
-									<input id="newUserGroup" value={form.access.newUserGroup} maxLength={64} disabled={!root} pattern="[A-Za-z0-9_\-]+"
+									<input id="newUserGroup" value={form.access.newUserGroup} maxLength={64} pattern="[A-Za-z0-9_\-]+"
 										onChange={(event) => update("access", "newUserGroup", event.target.value)} />
 								</Field>
 								<Field id="loginNotice" label="Note on the sign-in page">
-									<input id="loginNotice" value={form.access.loginNotice} maxLength={280} disabled={!root}
+									<input id="loginNotice" value={form.access.loginNotice} maxLength={280}
 										placeholder="Accounts are approved within a day."
 										onChange={(event) => update("access", "loginNotice", event.target.value)} />
 								</Field>
-								<Toggle id="hidePasswordLogin" checked={form.access.hidePasswordLogin} disabled={!root}
+								<Toggle id="hidePasswordLogin" checked={form.access.hidePasswordLogin}
 									onChange={(value) => update("access", "hidePasswordLogin", value)}
 									label="Only show OAuth buttons"
 									hint="Hides the password form when at least one provider is set up. Operators still reach it at /login?password=1." />
 							</div>
 						</Panel>
-						<Panel title="Maintenance mode" note={root ? "Root only" : "Root only · read-only for you"}>
+						<Panel title="Maintenance mode" note="Root only">
 							<div className="form-grid form-grid-single">
-								<Toggle id="maintenance" checked={form.maintenance.enabled} disabled={!root}
+								<Toggle id="maintenance" checked={form.maintenance.enabled}
 									onChange={(value) => update("maintenance", "enabled", value)}
 									label="Pause the API for ordinary users"
 									hint="Their requests get a 503 with your message. Admin and root keys keep working, so you can test." />
 								<Field id="maintenanceMessage" label="Message">
-									<textarea id="maintenanceMessage" rows={3} value={form.maintenance.message} maxLength={280} disabled={!root}
+									<textarea id="maintenanceMessage" rows={3} value={form.maintenance.message} maxLength={280}
 										onChange={(event) => update("maintenance", "message", event.target.value)} />
 								</Field>
 								{form.maintenance.enabled ? (
@@ -276,6 +290,7 @@ export default function SiteSettingsPage() {
 							</div>
 						</Panel>
 					</div>
+					) : null}
 
 					<div className="split section">
 						<Panel title="Defaults for new visitors" note="Until they choose their own">
@@ -328,7 +343,7 @@ export default function SiteSettingsPage() {
 						</span>
 						<div>
 							<button className="btn" type="button" disabled={!dirty || busy}
-								onClick={() => resource.data && setForm(resource.data.site)}>
+								onClick={() => setForm(base)}>
 								<RotateCcw size={16} />
 								Discard
 							</button>

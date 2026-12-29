@@ -1,10 +1,15 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
+	changedFields,
 	csvCell,
 	curlExample,
+	expiryFrom,
+	keepEdits,
+	keyState,
 	matchesSearch,
 	monthBucket,
+	moveByOne,
 	toCsv,
 	tokenState,
 } from "../../lib/console/client-utils.ts"
@@ -67,6 +72,53 @@ test("expired enabled tokens are visibly distinguished from disabled keys", () =
 		tokenState({ status: "disabled", expiresAt: "2020-01-01" }),
 		"disabled",
 	)
+})
+test("a key that ran out is called expired, also after the hourly job turned it off", () => {
+	const now = Date.parse("2026-01-02")
+	const past = "2026-01-01T00:00:00Z"
+	assert.equal(keyState({ status: "enabled", expiresAt: past }, now), "expired")
+	assert.equal(keyState({ status: "disabled", expiresAt: past }, now), "expired")
+	assert.equal(keyState({ status: "disabled", expiresAt: "2027-01-01" }, now), "off")
+	assert.equal(keyState({ status: "enabled", expiresAt: null }, now), "on")
+})
+test("site settings send only what changed and keep edits over newer values", () => {
+	const base = { branding: { name: "a", tagline: "t" }, access: { quota: 0 } }
+	const form = { branding: { name: "b", tagline: "t" }, access: { quota: 0 } }
+	assert.deepEqual(changedFields(form, base), { branding: { name: "b" } })
+	assert.deepEqual(changedFields(base, base), {})
+	const newer = { branding: { name: "x", tagline: "newer" }, access: { quota: 5 } }
+	assert.deepEqual(keepEdits(form, base, newer), { branding: { name: "b", tagline: "newer" }, access: { quota: 5 } })
+	// Typed while a save was on its way: it survives the answer.
+	const typed = { branding: { name: "b", tagline: "typing" }, access: { quota: 0 } }
+	assert.deepEqual(keepEdits(typed, form, form).branding, { name: "b", tagline: "typing" })
+})
+test("expiry dates that cannot work are explained instead of sent", () => {
+	const now = Date.parse("2026-12-29T12:00:00Z")
+	assert.equal(expiryFrom("", true, now), null)
+	assert.equal(expiryFrom("2027-01-01T10:00", true, now), new Date("2027-01-01T10:00").toISOString())
+	assert.throws(() => expiryFrom("20271-01-01T10:00", false, now), /Check the year/)
+	assert.throws(() => expiryFrom("2020-01-01T10:00", true, now), /already passed/)
+	// Saving something else about a key that ran out is fine.
+	assert.ok(expiryFrom("2020-01-01T10:00", false, now))
+})
+test("moving a channel changes its place by exactly one, ties and zero included", () => {
+	const after = (priorities: number[], index: number, by: -1 | 1) => {
+		const rows = priorities.map((priority, id) => ({ _id: String(id), priority }))
+		const patches = new Map(moveByOne(rows, index, by).map((row) => [row._id, row.priority]))
+		assert.ok([...patches.values()].every((value) => value >= 0 && Number.isInteger(value)))
+		const next = rows.map((row) => ({ _id: row._id, priority: patches.get(row._id) ?? row.priority }))
+		// Not stable on purpose: equal numbers may come back in any order.
+		return next.sort((left, right) => right.priority - left.priority || right._id.localeCompare(left._id)).map((row) => row._id + ":" + row.priority)
+	}
+	assert.deepEqual(after([100, 90, 80], 1, -1), ["1:100", "0:90", "2:80"])
+	assert.deepEqual(after([100, 90, 80], 1, 1), ["0:100", "2:90", "1:80"])
+	assert.deepEqual(after([201, 200, 200], 2, -1), ["0:202", "2:201", "1:200"])
+	assert.deepEqual(after([5, 5, 5], 2, -1).slice(1), ["2:6", "1:5"])
+	assert.deepEqual(after([0, 0], 0, 1), ["1:1", "0:0"])
+	assert.deepEqual(after([5, 5, 5], 0, 1), ["1:7", "0:6", "2:5"])
+	// A tie nobody touched stays a tie.
+	assert.deepEqual(after([10, 10, 9, 9], 3, -1).map((row) => row.split(":")[1]), ["11", "11", "10", "9"])
+	assert.deepEqual(after([3, 2], 0, -1), ["0:3", "1:2"])
 })
 test("copied cURL is shell-escaped and uses a key placeholder only", () => {
 	const text = curlExample("https://gateway.example/ignored", {

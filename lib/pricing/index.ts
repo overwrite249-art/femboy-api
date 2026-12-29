@@ -183,8 +183,11 @@ export function defaultPricingFor(model: string): ResolvedPricing {
 		cacheWrite1hRatio: DEFAULT_CACHE_WRITE_1H_RATIO,
 		// Image inputs are billed as ordinary prompt tokens unless overridden.
 		imageRatio: 1,
-		audioRatio: ratioFromUsdPerMillion(card.audioIn ?? 0),
-		audioCompletionRatio: ratioFromUsdPerMillion(card.audioOut ?? 0),
+		// Audio tokens are taken out of the text count, so a model without a
+		// published audio price has to charge them at its text rate: a ratio of
+		// zero here made every spoken token free.
+		audioRatio: ratioFromUsdPerMillion(card.audioIn ?? card.in),
+		audioCompletionRatio: ratioFromUsdPerMillion(card.audioOut ?? card.out),
 		perCallQuota: 0,
 		usageSemantic: usageSemanticFor(model),
 	}
@@ -215,16 +218,23 @@ export async function getModelPricing(model: string): Promise<ResolvedPricing> {
 		const collection = await modelPricing()
 		const doc = await collection.findOne({ _id: name })
 		if (doc) {
+			const card = cardFor(name)
+			const modelRatio = positive(doc.modelRatio, fallback.modelRatio)
+			const completionRatio = positive(doc.completionRatio, fallback.completionRatio)
 			resolved = {
 				model: name,
-				modelRatio: positive(doc.modelRatio, fallback.modelRatio),
-				completionRatio: positive(doc.completionRatio, fallback.completionRatio),
+				modelRatio,
+				completionRatio,
 				cachedRatio: positive(doc.cachedRatio, fallback.cachedRatio),
 				cacheWrite5mRatio: positive(doc.cacheWrite5mRatio, fallback.cacheWrite5mRatio),
 				cacheWrite1hRatio: positive(doc.cacheWrite1hRatio, fallback.cacheWrite1hRatio),
 				imageRatio: positive(doc.imageRatio, fallback.imageRatio),
-				audioRatio: positive(doc.audioRatio, fallback.audioRatio),
-				audioCompletionRatio: positive(doc.audioCompletionRatio, fallback.audioCompletionRatio),
+				// Without a published audio price, follow the operator's text price.
+				audioRatio: positive(doc.audioRatio, card.audioIn === undefined ? modelRatio : fallback.audioRatio),
+				audioCompletionRatio: positive(
+					doc.audioCompletionRatio,
+					card.audioOut === undefined ? modelRatio * completionRatio : fallback.audioCompletionRatio,
+				),
 				perCallQuota: positive(doc.perCallQuota, fallback.perCallQuota),
 				// Family detection is the safer default when unset.
 				usageSemantic:
@@ -233,17 +243,23 @@ export async function getModelPricing(model: string): Promise<ResolvedPricing> {
 		}
 	} catch {
 		// A pricing lookup failure must not take the relay down; the catalogue
-		// is a safe approximation and the request is still billed.
-		resolved = fallback
+		// is a safe approximation and the request is still billed. It is not
+		// cached: one failed read would otherwise replace the operator's price
+		// for every request until the cache entry expired.
+		return fallback
 	}
 
 	await redisSetJson(pricingCacheKey(name), resolved, config.pricingCacheTtlSec).catch(() => undefined)
 	return resolved
 }
 
-/** Per-group multiplier; 1 when the group has no override. */
+/**
+ * Per-group multiplier; 1 when the group has no override. "default" is looked
+ * up like any other: the console lets an operator set it, and skipping it
+ * showed a discount that no bill ever received.
+ */
 export async function getGroupRatio(group: string): Promise<number> {
-	if (!group || group === "default") return 1
+	if (!group) return 1
 	try {
 		const collection = await groupRatios()
 		const doc = await collection.findOne({ _id: group })

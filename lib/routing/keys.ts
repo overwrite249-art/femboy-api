@@ -95,6 +95,12 @@ export async function pickChannelKey(
 	}
 }
 
+/** Whether the channel has a credential this request has not used yet. */
+export async function hasUntriedKey(channelId: string, triedFingerprints: string[]): Promise<boolean> {
+	const all = await listChannelKeys(channelId).catch(() => [])
+	return all.some((key) => !triedFingerprints.includes(key.fingerprint))
+}
+
 /** Records that a credential failed, for the admin console. */
 export async function markKeyFailure(keyId: string): Promise<void> {
 	try {

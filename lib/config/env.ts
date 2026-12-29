@@ -14,9 +14,20 @@ export function envStr(name: string, fallback = ""): string {
 	return trimmed === "" ? fallback : trimmed
 }
 
+/**
+ * For switches, numbers, lists and addresses, where quotes can only be left
+ * over from an env file (docker --env-file keeps them): REGISTRATION_ENABLED
+ * set to "false", quotes included, used to leave sign-up open. envStr keeps
+ * them, because secrets are digest input and must never be read differently.
+ */
+function unquoted(name: string): string {
+	const raw = (process.env[name] ?? "").trim()
+	return /^(["']).*\1$/s.test(raw) ? raw.slice(1, -1).trim() : raw
+}
+
 export function envNum(name: string, fallback: number): number {
-	const raw = process.env[name]
-	if (raw === undefined || raw.trim() === "") return fallback
+	const raw = unquoted(name)
+	if (raw === "") return fallback
 	const parsed = Number(raw)
 	return Number.isFinite(parsed) ? parsed : fallback
 }
@@ -26,21 +37,30 @@ export function envInt(name: string, fallback: number): number {
 }
 
 export function envBool(name: string, fallback: boolean): boolean {
-	const raw = process.env[name]
-	if (raw === undefined || raw.trim() === "") return fallback
-	const v = raw.trim().toLowerCase()
+	const v = unquoted(name).toLowerCase()
 	if (v === "1" || v === "true" || v === "yes" || v === "on") return true
 	if (v === "0" || v === "false" || v === "no" || v === "off") return false
 	return fallback
 }
 
 export function envList(name: string, fallback: string[] = []): string[] {
-	const raw = process.env[name]
-	if (raw === undefined || raw.trim() === "") return fallback
+	const raw = unquoted(name)
+	if (raw === "") return fallback
 	return raw
 		.split(",")
 		.map((part) => part.trim())
 		.filter((part) => part.length > 0)
+}
+
+/**
+ * An address typed by a person, reduced to the origin that OAuth callbacks and
+ * the CSRF check need: "gateway.example.com" and ".../console/" both mean
+ * https://gateway.example.com. Something unreadable is returned as it is.
+ */
+function originOf(value: string): string {
+	const local = /^(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(value)
+	const full = value.includes("://") ? value : (local ? "http://" : "https://") + value
+	return URL.canParse(full) ? new URL(full).origin : value.replace(/\/+$/, "")
 }
 
 /** Runtime environment name. */
@@ -268,8 +288,8 @@ export const config = {
 
 	// ---- misc --------------------------------------------------------------
 	get publicBaseUrl(): string {
-		const explicit = envStr("PUBLIC_BASE_URL")
-		if (explicit) return explicit.replace(/\/+$/, "")
+		const explicit = unquoted("PUBLIC_BASE_URL")
+		if (explicit) return originOf(explicit)
 		// VERCEL_URL is unique to each deployment, so it never matches the
 		// production alias a visitor actually uses. Prefer the stable hostname.
 		const production = envStr("VERCEL_PROJECT_PRODUCTION_URL")

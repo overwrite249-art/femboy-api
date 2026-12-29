@@ -34,7 +34,7 @@ Amounts are shown in dollars. Hover one to see the exact quota units, or press t
 
 ## Light effects
 
-*Effects: Automatic* turns off blur, large shadows, filters and self-running motion when the device reports 2 GB of memory or 2 cores or less (or 4 and 4), when the browser asks to save data, or when a page measures its typical frame above 30 ms. The measurement lasts for the tab. *All of them* and *Light* override it. Nothing about layout or colour changes.
+*Effects: Automatic* turns off the 3D, blur, large shadows, filters and self-running motion when the device reports 2 GB of memory or 2 cores or less (or 4 and 4), when the browser asks to save data, or when a page measures its typical frame above 30 ms. The measurement lasts for the tab. *All of them* and *Light* override it. Nothing about layout or colour changes. How the 3D itself works is in [design/depth.md](design/depth.md).
 
 ## Keyboard
 

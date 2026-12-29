@@ -82,7 +82,12 @@ async function request<T>(
 		throw new ApiError(
 			response.status,
 			envelope.error?.code ?? "request_failed",
-			envelope.error?.message ?? "the request was refused",
+			// No message of ours means the host answered, not the gateway: a timeout
+			// page for example, after which the change may still have been made.
+			envelope.error?.message ??
+				(response.status >= 500
+					? `the server did not answer in time or had a problem (${response.status}). Refresh to see whether the change was made.`
+					: "the request was refused"),
 		)
 	}
 
@@ -133,7 +138,8 @@ export async function signOut(): Promise<void> {
 
 export function messageOf(cause: unknown, fallback = "The request was refused."): string {
 	const text = cause instanceof Error && cause.message ? cause.message : fallback
-	if (text === "Failed to fetch" || text.startsWith("NetworkError"))
+	// The same thing in Chrome, Firefox and Safari.
+	if (text === "Failed to fetch" || text.startsWith("NetworkError") || text === "Load failed")
 		return "The gateway could not be reached. Check your connection and try again."
 	return text.charAt(0).toUpperCase() + text.slice(1)
 }

@@ -32,7 +32,9 @@ promptUnits =
     + cacheWrite1h  * 2.00
     + image         * imageRatio
 
-completionUnits = completion * completionRatio
+completionUnits = max(0, completion - audioCompletion) * completionRatio
+
+audioQuota = (audioPrompt * audioRatio + audioCompletion * audioCompletionRatio) * groupRatio
 
 quota =
       (promptUnits + completionUnits) * modelRatio * groupRatio
@@ -49,6 +51,9 @@ Every term is deliberate:
 - **Cache reads are cheaper, cache writes are dearer.** Writing a 1-hour cache
   entry costs double, because that is what the provider charges. A gateway that
   ignores this loses money on exactly the workload it was built for.
+- **Audio tokens are counted once.** Providers report them inside the prompt and
+  completion totals, so they are taken out of the text part and billed at the
+  audio rate. A model without a published audio price uses its text rate.
 - **Audio and tool surcharges are added after the multipliers.** They are
   per-call prices, not per-token ones, so scaling them by the model ratio would
   be wrong twice over.

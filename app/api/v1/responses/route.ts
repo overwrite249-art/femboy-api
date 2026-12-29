@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic"
 export async function POST(req: Request): Promise<Response> {
 	// The Responses API uses `input` rather than `messages`.
 	return handleRelayRequest(req, {
-		endpoint: "chat",
+		endpoint: "responses",
 		clientDialect: "openai",
 		chat: false,
 	})

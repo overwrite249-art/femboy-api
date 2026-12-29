@@ -139,7 +139,9 @@ export class GatewayError extends Error {
 		if (value instanceof DOMException && value.name === "TimeoutError") {
 			return upstreamTimeout(value.message)
 		}
-		if (value instanceof DOMException && value.name === "AbortError") {
+		// Next aborts a request with its own ResponseAborted error, not with the
+		// platform's AbortError. Both mean that the client went away.
+		if (value instanceof Error && (value.name === "AbortError" || value.name === "ResponseAborted")) {
 			return new GatewayError({
 				code: ErrorCode.UPSTREAM_TIMEOUT,
 				status: 499,
@@ -241,6 +243,17 @@ export function upstreamTimeout(message = "upstream timed out"): GatewayError {
 	})
 }
 
+/** No answer at all: refused, reset, or lost halfway. Another channel may do better. */
+export function upstreamUnreachable(cause?: unknown): GatewayError {
+	return new GatewayError({
+		code: ErrorCode.UPSTREAM_UNREACHABLE,
+		status: 502,
+		message: "the upstream provider could not be reached",
+		retryable: true,
+		cause,
+	})
+}
+
 export function malformedUpstreamBody(message = "upstream returned an unparseable body"): GatewayError {
 	return new GatewayError({
 		code: ErrorCode.MALFORMED_UPSTREAM_BODY,
@@ -267,6 +280,13 @@ export function configurationError(message: string): GatewayError {
 }
 
 /**
+ * Google answers 400 for a dead key, Anthropic for an empty balance or a spend
+ * limit. Nothing is wrong with the request, so they are handled like the 402
+ * other providers send: tried elsewhere, and held against the channel.
+ */
+const ACCOUNT_FAULT = /\bapi key (?:not valid|not found|expired)|credit balance is too low|reached your (?:specified )?api usage limits/i
+
+/**
  * Builds an error from an upstream HTTP failure.
  *
  * `bodyText` is parsed best-effort for a human message; everything else is
@@ -276,6 +296,7 @@ export function fromUpstream(
 	status: number,
 	bodyText: string,
 	channelId?: string,
+	retryAfter?: string | null,
 ): GatewayError {
 	let message = ""
 	const trimmed = bodyText.slice(0, 8_192)
@@ -297,6 +318,7 @@ export function fromUpstream(
 		message = ""
 	}
 	if (!message) message = `upstream returned HTTP ${status}`
+	if (status === 400 && ACCOUNT_FAULT.test(message)) status = 402
 	return new GatewayError({
 		code: ErrorCode.UPSTREAM_ERROR,
 		status: normalizeUpstreamStatus(status),
@@ -304,7 +326,39 @@ export function fromUpstream(
 		retryable: isRetryableStatus(status),
 		upstreamStatus: status,
 		channelId,
+		details: retryAfterDetails(retryAfter),
 	})
+}
+
+/** Seconds or an HTTP date, as the header allows. Bounded: a provider wrote it. */
+function retryAfterDetails(value: string | null | undefined): { retryAfterSec: number } | undefined {
+	if (!value) return undefined
+	const seconds = /^\d{1,9}$/.test(value.trim()) ? Number(value) : (Date.parse(value) - Date.now()) / 1000
+	return Number.isFinite(seconds) ? { retryAfterSec: Math.min(Math.max(0, Math.ceil(seconds)), 86_400) } : undefined
+}
+
+/** Providers name the failure inside a stream instead of giving it a status. */
+const STREAM_ERROR_STATUS: Record<string, number> = {
+	invalid_request_error: 400,
+	request_too_large: 413,
+	rate_limit_error: 429,
+	rate_limit_exceeded: 429,
+	timeout_error: 504,
+	overloaded_error: 529,
+}
+
+/**
+ * Builds an error from an error event inside an already-open stream, or null
+ * when the event is an ordinary one.
+ */
+export function fromStreamEvent(event: Record<string, unknown>, channelId?: string): GatewayError | null {
+	const { error } = event
+	if (typeof error === "string" ? error === "" : !error || typeof error !== "object") return null
+	const { code, type } = error as Record<string, unknown>
+	const status = typeof code === "number"
+		? code
+		: STREAM_ERROR_STATUS[String(type)] ?? STREAM_ERROR_STATUS[String(code)] ?? 502
+	return fromUpstream(status, JSON.stringify({ error }), channelId)
 }
 
 /**
@@ -326,9 +380,12 @@ export function isRetryableStatus(status: number): boolean {
 	return false
 }
 
-/** Never surface a bare upstream 401/403 as our own auth failure. */
+/**
+ * Never surface a bare upstream 401/403 as our own auth failure, nor a 402 as
+ * the caller having run out of the quota they bought here.
+ */
 function normalizeUpstreamStatus(status: number): number {
-	if (status === 401 || status === 403) return 502
+	if (status === 401 || status === 402 || status === 403) return 502
 	if (status < 400) return 502
 	if (status > 599) return 502
 	return status

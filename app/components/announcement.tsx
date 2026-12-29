@@ -23,11 +23,12 @@ export function AnnouncementBar({
 	dismissible: boolean
 }) {
 	const storageKey = "femboy-announcement-dismissed"
-	const fingerprint = String(text.length) + ":" + text.slice(0, 64)
+	// The whole message: "starts at 14:00" edited to "18:00" is a new one.
+	const fingerprint = text + "\n" + linkUrl
 	const [hidden, setHidden] = useState(false)
 	useEffect(() => {
 		try {
-			if (dismissible && localStorage.getItem(storageKey) === fingerprint) setHidden(true)
+			setHidden(dismissible && localStorage.getItem(storageKey) === fingerprint)
 		} catch {
 			/* storage may be blocked */
 		}

@@ -21,9 +21,9 @@ If a difference is not listed here, it is a bug.
 | `POST /v1/alpha/search` | Identical, billed with the tool surcharge |
 | `POST /v1/embeddings` | Identical |
 | `POST /v1/images/generations` | Identical |
-| `POST /v1/images/edits` | Identical, multipart forwarded byte for byte |
+| `POST /v1/images/edits` | Identical, multipart forwarded as received, except the model name when the channel maps it |
 | `POST /v1/audio/speech` | Identical, binary response streamed |
-| `POST /v1/audio/transcriptions` | Identical, multipart forwarded byte for byte |
+| `POST /v1/audio/transcriptions` | Identical, multipart forwarded as received, except the model name when the channel maps it |
 | `POST /v1/audio/translations` | Identical |
 | `POST /v1/moderations` | Identical |
 | `POST /v1/rerank` | Identical (Cohere-style, widely adopted) |

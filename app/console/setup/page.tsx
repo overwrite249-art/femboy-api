@@ -4,7 +4,7 @@ import type { FormEvent } from "react"
 import Link from "next/link"
 import { ArrowRight, ArrowUpRight, PlugZap, ShieldCheck } from "lucide-react"
 import { CopyButton } from "../../components/interface.tsx"
-import { api } from "../api.ts"
+import { api, messageOf } from "../api.ts"
 import {
 	Callout,
 	ErrorNote,
@@ -67,11 +67,7 @@ export default function SetupPage() {
 			)
 			status.reload()
 		} catch (cause) {
-			setError(
-				cause instanceof Error
-					? cause.message
-					: "Setup failed. Re-enter your key to try again.",
-			)
+			setError(messageOf(cause))
 		} finally {
 			apiKey = ""
 			pending.current = false

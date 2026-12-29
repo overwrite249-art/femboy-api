@@ -4,7 +4,7 @@ import type { FormEvent } from "react"
 import Link from "next/link"
 import { KeyRound, Pencil, Plus, RotateCw, Trash2 } from "lucide-react"
 import { Dialog, useConfirm, useToast } from "../../components/interface.tsx"
-import { tokenState } from "../../../lib/console/client-utils.ts"
+import { expiryFrom, keyState } from "../../../lib/console/client-utils.ts"
 import { api, messageOf } from "../api.ts"
 import { KeyBudget } from "../account/home.tsx"
 import {
@@ -17,6 +17,7 @@ import {
 	PageHeader,
 	Pager,
 	Panel,
+	PersonOptions,
 	Pill,
 	RefreshButton,
 	SearchInput,
@@ -28,6 +29,7 @@ import {
 	statusTone,
 	useApi,
 	useParam,
+	usePeople,
 	useSettled,
 	withQuery,
 } from "../ui.tsx"
@@ -48,9 +50,8 @@ type Token = {
 	createdAt?: string
 	accessedAt?: string
 }
-type Person = { _id: string; username: string; displayName?: string }
-type Form = { id: string; userId: string; name: string; capped: boolean; cap: number | null; models: string; ips: string; expiresAt: string }
-const BLANK: Form = { id: "", userId: "", name: "", capped: false, cap: null, models: "", ips: "", expiresAt: "" }
+type Form = { id: string; userId: string; name: string; capped: boolean; cap: number | null; was: number | null; models: string; ips: string; expiresAt: string }
+const BLANK: Form = { id: "", userId: "", name: "", capped: false, cap: null, was: null, models: "", ips: "", expiresAt: "" }
 const SIZE = 50
 
 /** ISO time to the local "YYYY-MM-DDTHH:mm" a datetime-local input wants. */
@@ -70,7 +71,7 @@ export default function TokensPage() {
 	const list = useApi<{ tokens: Token[]; total: number; quotaPerUnit: number }>(
 		withQuery("/api/admin/tokens", { limit: SIZE, skip: page * SIZE, q: search, status, userId: owner }),
 	)
-	const people = useApi<{ users: Person[] }>("/api/admin/users?limit=200&sort=name")
+	const people = usePeople()
 	const served = useApi<{ models: string[] }>("/api/admin/models")
 	const confirm = useConfirm()
 	const notify = useToast()
@@ -84,6 +85,7 @@ export default function TokensPage() {
 		const open = () => {
 			if (window.location.hash !== "#create") return
 			setForm({ ...BLANK, userId: new URLSearchParams(window.location.search).get("owner") ?? "" })
+			setFormError("")
 			history.replaceState(null, "", window.location.pathname + window.location.search)
 		}
 		open()
@@ -113,19 +115,21 @@ export default function TokensPage() {
 			const body = {
 				name: form.name,
 				unlimitedQuota: !form.capped,
-				...(form.capped ? { quota: form.cap } : {}),
+				// What is left keeps shrinking while the form is open. Sent back
+				// unchanged, it would hand out again what was spent meanwhile.
+				...(form.capped && form.cap !== form.was ? { quota: form.cap } : {}),
 				allowedModels: splitList(form.models),
 				allowedIps: splitList(form.ips),
-				expiresAt: form.expiresAt ? new Date(form.expiresAt).toISOString() : null,
+				expiresAt: expiryFrom(form.expiresAt, !form.id),
 			}
 			if (form.id) {
-				await api.patch("/api/admin/tokens/" + form.id, body)
-				notify("Key saved.")
+				const { token } = await api.patch<{ token: Token }>("/api/admin/tokens/" + form.id, body)
+				// Extending a key that ran out does not turn it on again.
+				notify(token.status === "enabled" ? "Key saved." : "Key saved. It is still off; turn it on in the list to use it.")
 			} else {
 				if (form.capped && !form.cap) throw new Error("A limit of zero would refuse every request.")
 				const created = await api.post<{ key: string }>("/api/admin/tokens", { ...body, userId: form.userId })
 				setSecret(created.key)
-				window.scrollTo({ top: 0 })
 			}
 			setForm(null)
 		}, "", setFormError)
@@ -136,7 +140,6 @@ export default function TokensPage() {
 			const rotated = await api.post<{ key: string }>(`/api/admin/tokens/${token._id}/rotate`)
 			setForm(null)
 			setSecret(rotated.key)
-			window.scrollTo({ top: 0 })
 		})
 	}
 	async function remove(token: Token) {
@@ -154,6 +157,7 @@ export default function TokensPage() {
 			name: token.name,
 			capped: !token.unlimitedQuota,
 			cap: token.unlimitedQuota ? null : token.quota,
+			was: token.unlimitedQuota ? null : token.quota,
 			models: (token.allowedModels ?? []).join(", "),
 			ips: (token.allowedIps ?? []).join(", "),
 			expiresAt: toLocalInput(token.expiresAt),
@@ -190,7 +194,7 @@ export default function TokensPage() {
 					<span className="filter-control">
 						<select aria-label="Filter by owner" value={owner} onChange={(event) => setOwner(event.target.value)}>
 							<option value="">All owners</option>
-							{(people.data?.users ?? []).map((person) => <option key={person._id} value={person._id}>{person.username}</option>)}
+							<PersonOptions people={people} value={owner} name={rows.find((token) => token.userId === owner)?.owner} />
 						</select>
 					</span>
 				</div>
@@ -209,13 +213,13 @@ export default function TokensPage() {
 							{ key: "on", label: "On", render: (token) => (
 								<div className="state-cell">
 									<Switch bare checked={token.status === "enabled"} disabled={busy} label={`${token.name} is on`} onChange={(on) => run(() => api.patch("/api/admin/tokens/" + token._id, { status: on ? "enabled" : "disabled" }), `${token.name} is ${on ? "on" : "off"}.`)} />
-									{tokenState(token) === "expired" ? <Pill tone="warn">expired</Pill> : null}
+									{keyState(token) === "expired" ? <Pill tone="warn">expired</Pill> : null}
 								</div>
 							) },
 							{ key: "owner", label: "Owner", render: (token) => <Link className="link" href={"/console/users?open=" + token.userId}>{token.owner ?? "deleted user"}</Link> },
 							{ key: "spent", label: "Spent", render: (token) => <KeyBudget row={token} per={per} /> },
 							{ key: "models", label: "Models", render: (token) => <Chips items={token.allowedModels ?? []} empty="Any model" max={2} /> },
-							{ key: "seen", label: "Created", render: (token) => <>{formatDay(token.createdAt)}{token.expiresAt ? <span className="hint">{tokenState(token) === "expired" ? "expired" : "expires"} {formatDay(token.expiresAt)}</span> : null}</> },
+							{ key: "seen", label: "Created", render: (token) => <>{formatDay(token.createdAt)}{token.expiresAt ? <span className="hint">{keyState(token) === "expired" ? "expired" : "expires"} {formatDay(token.expiresAt)}</span> : null}</> },
 							{ key: "edit", label: "", plain: true, num: true, render: (token) => (
 								<div className="row-actions">
 									<button className="icon-btn" type="button" title="Replace key" aria-label={`Replace ${token.name}`} disabled={busy} onClick={() => rotate(token)}><RotateCw size={16} /></button>
@@ -231,7 +235,7 @@ export default function TokensPage() {
 						{filtered ? (
 							<button className="btn btn-small" type="button" onClick={() => { setQuery(""); setOwner(""); setStatus("all") }}>Clear filters</button>
 						) : (
-							<button className="btn btn-primary" type="button" onClick={() => setForm(BLANK)}><KeyRound size={16} />Create your first key</button>
+							<button className="btn btn-primary" type="button" onClick={() => { setForm(BLANK); setFormError("") }}><KeyRound size={16} />Create your first key</button>
 						)}
 					</Empty>
 				)}
@@ -245,7 +249,7 @@ export default function TokensPage() {
 							<ErrorNote message={formError} />
 							{editing ? (
 								<div className="sheet-facts">
-									<Pill tone={tokenState(editing) === "expired" ? "warn" : statusTone(editing.status)} dot>{tokenState(editing)}</Pill>
+									<Pill tone={keyState(editing) === "expired" ? "warn" : statusTone(editing.status)} dot>{keyState(editing)}</Pill>
 									<code>{editing.masked}</code>
 									<span className="hint">owned by {editing.owner ?? "a deleted user"}</span>
 								</div>
@@ -254,7 +258,7 @@ export default function TokensPage() {
 									<label htmlFor="key-owner">Whose balance does it spend?</label>
 									<select id="key-owner" required value={form.userId} onChange={(event) => set({ userId: event.target.value })}>
 										<option value="">Choose a person</option>
-										{(people.data?.users ?? []).map((person) => <option key={person._id} value={person._id}>{person.displayName && person.displayName !== person.username ? `${person.displayName} (${person.username})` : person.username}</option>)}
+										<PersonOptions full people={people} value={form.userId} name={rows.find((token) => token.userId === form.userId)?.owner} />
 									</select>
 								</div>
 							)}

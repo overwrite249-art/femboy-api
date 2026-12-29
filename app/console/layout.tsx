@@ -44,6 +44,8 @@ import type { ConsoleUser } from "./api.ts"
 import { SessionContext, SessionRefreshContext } from "./session-context.tsx"
 import { formatUsd } from "./ui.tsx"
 import { Cat } from "../components/cats.tsx"
+import { SoftImage } from "../components/depth.tsx"
+import { TiltField } from "../components/tilt.tsx"
 import { matchesSearch } from "../../lib/console/client-utils.ts"
 
 type NavEntry = {
@@ -52,6 +54,8 @@ type NavEntry = {
 	group: string
 	icon: LucideIcon
 	description: string
+	/** For people whose role gets them less of the page. */
+	brief?: string
 	member?: boolean
 	root?: boolean
 }
@@ -66,9 +70,9 @@ const NAV: NavEntry[] = [
 	{ href: "/console/pricing", label: "Pricing", group: "Manage", icon: Wallet, description: "Model prices, aliases and group discounts" },
 	{ href: "/console/redemption", label: "Credit codes", group: "Manage", icon: Gift, description: "Codes people redeem for balance" },
 	{ href: "/console/audit", label: "Audit trail", group: "System", icon: ShieldCheck, description: "Who changed what, and when" },
-	{ href: "/console/site", label: "Site settings", group: "System", icon: Palette, description: "Branding, sign-up, maintenance and defaults" },
+	{ href: "/console/site", label: "Site settings", group: "System", icon: Palette, description: "Branding, sign-up, maintenance and defaults", brief: "Branding, the announcement and defaults" },
 	{ href: "/console/setup", label: "Scheduler", group: "System", icon: SlidersHorizontal, description: "Maintenance jobs that keep usage up to date", root: true },
-	{ href: "/console/settings", label: "Preferences", group: "System", icon: Settings2, description: "Appearance, sign-in methods and stored values", member: true },
+	{ href: "/console/settings", label: "Preferences", group: "System", icon: Settings2, description: "Appearance, sign-in methods and stored values", brief: "Appearance and sign-in methods", member: true },
 	{ href: "/console/docs", label: "API reference", group: "System", icon: BookOpen, description: "Endpoints, examples and troubleshooting", member: true },
 ]
 function active(path: string, href: string) {
@@ -94,7 +98,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	const [selected, setSelected] = useState(0)
 	const [host, setHost] = useState("")
 	const [apple, setApple] = useState(false)
-	const [found, setFound] = useState<Array<{ kind: string; label: string; detail: string; href: string }>>([])
+	const [found, setFound] = useState<{ query: string; hits: Array<{ kind: string; label: string; detail: string; href: string }> }>({ query: "", hits: [] })
 	const [offline, setOffline] = useState("")
 	const [recheck, setRecheck] = useState(0)
 	const searchRef = useRef<HTMLInputElement>(null)
@@ -141,7 +145,8 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 			/* optional */
 		}
 		const keyboard = (event: KeyboardEvent) => {
-			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+			// By position as well: on a Ukrainian layout the same key types "л".
+			if ((event.metaKey || event.ctrlKey) && (event.code === "KeyK" || event.key.toLowerCase() === "k")) {
 				event.preventDefault()
 				setQuery("")
 				setSelected(0)
@@ -158,18 +163,22 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	const nav = NAV.filter(
 		(entry) =>
 			(admin || entry.member) && (!entry.root || user?.role === "root"),
-	)
+	).map((entry) => (entry.brief && (entry.member ? !admin : user?.role !== "root") ? { ...entry, description: entry.brief } : entry))
 	const current = NAV.find((entry) => active(pathname, entry.href))
-	const allowed = !current || nav.includes(current)
+	const allowed = !current || nav.some((entry) => entry.href === current.href)
 	const go = (href: string) => {
 		setPalette(false)
 		router.push(href)
 	}
+	const term = query.trim()
+	const lookup = admin && term.length > 1
+	// Hits for what was typed before must not be offered for what is typed now.
+	const searching = lookup && found.query !== term
 	const results: Hit[] = [
 		...nav
 			.filter((entry) => matchesSearch(query, entry.label, entry.description, entry.group))
 			.map((entry) => ({ key: entry.href, label: entry.label, detail: entry.description, icon: entry.icon, run: () => go(entry.href) })),
-		...(admin && query.trim().length > 1 ? found : []).map((hit) => ({
+		...(lookup && !searching ? found.hits : []).map((hit) => ({
 			key: hit.kind + hit.href + hit.label,
 			label: hit.label,
 			detail: hit.detail,
@@ -182,22 +191,23 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 		].filter((entry) => matchesSearch(query, entry.label, entry.detail)),
 	]
 	useEffect(() => {
-		const q = query.trim()
-		if (!palette || !admin || q.length < 2) {
-			setFound([])
+		if (!palette || !lookup) {
+			setFound({ query: "", hits: [] })
 			return
 		}
 		const controller = new AbortController()
 		const timer = setTimeout(() => {
-			api.get<{ results: typeof found }>("/api/admin/search?q=" + encodeURIComponent(q), controller.signal)
-				.then((body) => setFound(body.results))
-				.catch(() => undefined)
+			api.get<{ results: typeof found.hits }>("/api/admin/search?q=" + encodeURIComponent(term), controller.signal)
+				.then((body) => setFound({ query: term, hits: body.results }))
+				.catch(() => {
+					if (!controller.signal.aborted) setFound({ query: term, hits: [] })
+				})
 		}, 220)
 		return () => {
 			clearTimeout(timer)
 			controller.abort()
 		}
-	}, [palette, admin, query])
+	}, [palette, lookup, term])
 	useEffect(() => {
 		if (palette)
 			document
@@ -260,6 +270,8 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 												active(pathname, href) ? "nav-item active" : "nav-item"
 											}
 											title={compact ? label : undefined}
+											// The page already open changes nothing, so nothing else closes the drawer.
+											onClick={() => setMobile(false)}
 											aria-current={active(pathname, href) ? "page" : undefined}
 										>
 											<Icon size={19} />
@@ -273,7 +285,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 				<div className="sidebar-foot">
 					<Cat className="cat-on-sidebar" pose="loaf" color="grey" />
 					<div className="who">
-						<Link href="/console/account" className="who-link" title="My account">
+						<Link href="/console/account" className="who-link" title="My account" onClick={() => setMobile(false)}>
 							<span className="avatar">
 								{[...(user?.displayName || user?.username || "?")][0].toUpperCase()}
 							</span>
@@ -304,6 +316,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 	return (
 		<SessionContext.Provider value={user}>
 		<SessionRefreshContext.Provider value={refreshSession}>
+			<TiltField />
 			<div className={"shell" + (compact ? " shell-compact" : "")}>
 				<a className="skip-link" href="#main-content">
 					Skip to content
@@ -387,18 +400,11 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 							<div className="empty">Redirecting to sign-in…</div>
 						) : !allowed ? (
 							<div className="restricted-state">
-								<img
-									className="state-art"
-									src="/images/wardrobe.webp"
-									alt=""
-									width={620}
-									height={524}
-									decoding="async"
-								/>
-								<h1>This page is for admins</h1>
+								<SoftImage className="state-art" src="/images/wardrobe.webp" width={620} height={524} puff={0.4} gloss={0.15} eager />
+								<h1>{current?.root ? "This page is for root" : "This page is for admins"}</h1>
 								<p>
-									You are signed in as {user.displayName || user.username}. Ask an
-									administrator if you need to get in here.
+									You are signed in as {user.displayName || user.username}. Ask{" "}
+									{current?.root ? "someone with a root account" : "an administrator"} if you need to get in here.
 								</p>
 								<Link className="btn btn-primary" href="/console">
 									Back to overview
@@ -478,7 +484,7 @@ export default function ConsoleLayout({ children }: { children: ReactNode }) {
 							))
 						) : (
 							<div className="empty">
-								Nothing matches “{query}”.
+								{searching ? "Searching…" : <>Nothing matches “{query}”.</>}
 							</div>
 						)}
 					</div>
