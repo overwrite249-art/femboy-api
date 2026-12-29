@@ -14,14 +14,27 @@ back.
 
 No 3D code is downloaded or run when:
 
-- effects are on *Light*, or *Automatic* judged the device too slow
+- effects are on *Light*, or on *Automatic* and the device was judged too slow
   (see "Light effects" in [CONSOLE.md](../CONSOLE.md));
-- the browser has no WebGL 2, or only a software renderer (choosing *All of
-  them* skips the second check).
+- the browser has no WebGL 2.
 
-While it runs, it watches the real frame rate. It first draws fewer pixels and,
-if that is not enough, hands the page back to the flat artwork. *Reduced motion*
-gives the same objects standing still, drawn once.
+*All of them* is the default. While it runs, the stage watches the real frame
+rate. It first draws fewer pixels. If that is not enough it stops moving: the
+scenes are *posed*, drawn once as they come to rest and again when something
+changes, such as a channel that is taken down. On *Automatic* the page goes back
+to the flat artwork instead. *Reduced motion* gives the same objects standing
+still.
+
+## What keeps it cheap
+
+- **Nothing moves for nobody.** Nine seconds after the last touch, scroll or
+  pointer move a scene slows to a stop (`rest.ts`). It stirs for a few seconds
+  now and then, and wakes at once when touched.
+- **Only what is seen is drawn.** Rows of a tall scene that are off screen are
+  left out, and so is the far side of a cushion wherever the near side hides it.
+- **Shadows of things that only sway** are redrawn every third frame.
+- **Models are built in bites of a few milliseconds** (`slice.ts`), so the page
+  keeps scrolling meanwhile. All cats share one set.
 
 ## How the pieces work
 
@@ -31,6 +44,7 @@ gives the same objects standing still, drawn once.
 | `app/depth/clay.ts` | Models smooth solids as distance functions and meshes them. The cats and round parts are made of this. |
 | `app/depth/shaders.ts` | Two materials (cushion and clay), knitting, faces and coats, one soft shadow. |
 | `app/depth/stage.ts` | One WebGL context for the whole page. Each picture is an ordinary canvas in the page flow; it is drawn only while it is on screen and something in it moves. |
+| `app/depth/slice.ts`, `rest.ts` | Building without holding up the page, and going to sleep. |
 | `app/depth/hero.ts`, `rack.ts`, `steps.ts`, `closing.ts` | The four landing scenes. |
 | `app/depth/soft.ts`, `pet.ts` | Any illustration, and any small cat. |
 | `app/components/depth.tsx` | The React side: when to start, when to stop. |

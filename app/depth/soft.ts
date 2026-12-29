@@ -4,8 +4,9 @@
  * several of these at no cost when nobody is moving.
  */
 
-import { inflate } from "./inflate.ts"
+import { inflating } from "./inflate.ts"
 import { Spring, clamp, place } from "./math.ts"
+import { unhurried } from "./slice.ts"
 import { leaveStage, openStage } from "./stage.ts"
 import type { Scene, View } from "./stage.ts"
 
@@ -47,7 +48,9 @@ export async function mountSoft(options: SoftOptions): Promise<() => void> {
 	const painter = stage.painter
 	await picture.decode().catch(() => undefined)
 	if (stopped) return stop
-	const model = painter.cushion(picture, picture.naturalWidth, picture.naturalHeight, inflate(picture, picture.naturalWidth, picture.naturalHeight, { detail: 200, cells: 88, crease: options.crease }))
+	const shape = await unhurried(inflating(picture, picture.naturalWidth, picture.naturalHeight, { detail: 200, cells: 60, crease: options.crease }))
+	if (stopped) return stop
+	const model = painter.cushion(picture, picture.naturalWidth, picture.naturalHeight, shape)
 
 	const air = new Spring(0, 80, 8), yaw = new Spring(0, 30, 6), pitch = new Spring(0, 30, 6), sway = new Spring(0, 18, 1.7)
 	let aimX = 0, aimY = 0, width = 1, height = 1, near = false

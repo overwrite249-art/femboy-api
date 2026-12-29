@@ -4,10 +4,11 @@
  * drawn by the shader. One unit is roughly one sitting cat tall.
  */
 
-import { ball, blend, limb, sculpt, tube } from "./clay.ts"
+import { ball, blend, limb, sculpt, sculpting, tube } from "./clay.ts"
 import type { ClayMesh } from "./clay.ts"
 import { Spring, clamp, ease, multiply, place } from "./math.ts"
 import type { Mat4 } from "./math.ts"
+import { unhurried } from "./slice.ts"
 import { rgb } from "./stage.ts"
 import type { ClayModel, Painter, Rgb } from "./stage.ts"
 
@@ -31,7 +32,7 @@ export type CatParts = { body: ClayModel; head: ClayModel; tail: ClayModel; bell
 
 const both = (make: (side: number) => ReturnType<typeof ball>) => [make(-1), make(1)] as const
 
-function bodyMesh(): ClayMesh {
+function bodyMesh(): Generator<void, ClayMesh> {
 	const solid = blend(
 		0.07,
 		ball(0, 0.24, -0.03, 0.225, 0.235, 0.205),
@@ -41,11 +42,11 @@ function bodyMesh(): ClayMesh {
 		...both((s) => ball(s * 0.078, 0.042, 0.195, 0.058, 0.044, 0.072)),
 		...both((s) => ball(s * 0.2, 0.04, 0.14, 0.066, 0.043, 0.095)),
 	)
-	return sculpt(solid, [-0.34, -0.03, -0.3], [0.34, 0.66, 0.32], 0.0165)
+	return sculpting(solid, [-0.34, -0.03, -0.3], [0.34, 0.66, 0.32], 0.0215)
 }
 
 /** The same cat lying down, with its tail wrapped round the front. */
-function loafMesh(): ClayMesh {
+function loafMesh(): Generator<void, ClayMesh> {
 	const solid = blend(
 		0.07,
 		ball(-0.1, 0.19, 0, 0.36, 0.2, 0.22),
@@ -56,10 +57,10 @@ function loafMesh(): ClayMesh {
 		limb([-0.46, 0.08, 0.06], [-0.34, 0.052, 0.24], 0.052, 0.05),
 		limb([-0.34, 0.052, 0.24], [-0.06, 0.05, 0.29], 0.05, 0.042),
 	)
-	return sculpt(solid, [-0.56, -0.03, -0.28], [0.46, 0.46, 0.38], 0.0185)
+	return sculpting(solid, [-0.56, -0.03, -0.28], [0.46, 0.46, 0.38], 0.023)
 }
 
-function headMesh(): ClayMesh {
+function headMesh(): Generator<void, ClayMesh> {
 	const solid = blend(
 		0.055,
 		ball(0, 0, 0, 0.292, 0.232, 0.215),
@@ -67,7 +68,7 @@ function headMesh(): ClayMesh {
 		ball(0, -0.095, 0.155, 0.088, 0.062, 0.068),
 		...both((s) => limb([s * 0.165, 0.13, 0], [s * 0.232, 0.325, -0.012], 0.098, 0.026)),
 	)
-	return sculpt(solid, [-0.36, -0.28, -0.27], [0.36, 0.4, 0.28], 0.0165)
+	return sculpting(solid, [-0.36, -0.28, -0.27], [0.36, 0.4, 0.28], 0.0205)
 }
 
 function tailMesh(): ClayMesh {
@@ -81,44 +82,46 @@ function tailMesh(): ClayMesh {
 	return tube(path, (t) => 0.046 * Math.sqrt(Math.max(0, 1 - ((t - 0.5) / 0.5) ** 12)) + 0.004, 14)
 }
 
-export function makeCat(painter: Painter): CatParts {
+async function makeCat(painter: Painter): Promise<CatParts> {
+	const body = await unhurried(bodyMesh()), head = await unhurried(headMesh())
 	return {
-		body: painter.clay(bodyMesh()),
-		head: painter.clay(headMesh()),
+		body: painter.clay(body),
+		head: painter.clay(head),
 		tail: painter.clay(tailMesh()),
-		bell: painter.clay(sculpt(ball(0, 0, 0, 0.034), [-0.05, -0.05, -0.05], [0.05, 0.05, 0.05], 0.009)),
+		bell: painter.clay(sculpt(ball(0, 0, 0, 0.034), [-0.05, -0.05, -0.05], [0.05, 0.05, 0.05], 0.013)),
 		collar: painter.clay(tube(
-			Array.from({ length: 29 }, (_, i) => {
-				const a = (i / 28) * Math.PI * 2
+			Array.from({ length: 25 }, (_, i) => {
+				const a = (i / 24) * Math.PI * 2
 				return [Math.sin(a) * 0.142, Math.cos(a) * 0.012 * -1, Math.cos(a) * 0.125] as const
 			}),
 			() => 0.021,
-			10,
+			8,
 		)),
 	}
 }
 
-let household: { painter: Painter; parts: CatParts; loaf: ClayModel | null; count: number } | null = null
+type Household = { painter: Painter; parts: Promise<CatParts>; loaf: Promise<ClayModel> | null; count: number }
+let household: Household | null = null
 
-/** One set of models for all the small cats on a page. */
-export function borrowCat(painter: Painter, lying: boolean): { parts: CatParts; loaf: ClayModel | null } {
+/** One set of models for all the cats on a page. Every borrower returns it. */
+export async function borrowCat(painter: Painter, lying = false): Promise<{ parts: CatParts; loaf: ClayModel | null }> {
 	if (household?.painter !== painter) household = { painter, parts: makeCat(painter), loaf: null, count: 0 }
-	household.count += 1
-	if (lying) household.loaf ??= painter.clay(loafMesh())
-	return household
+	const home = household
+	home.count += 1
+	if (lying) home.loaf ??= unhurried(loafMesh()).then((mesh) => painter.clay(mesh))
+	return { parts: await home.parts, loaf: await home.loaf }
 }
 
 export function returnCat(painter: Painter): void {
-	if (household?.painter !== painter) return
-	household.count -= 1
-	if (household.count > 0) return
-	dropCat(painter, household.parts)
-	if (household.loaf) painter.drop(household.loaf)
+	const home = household
+	if (home?.painter !== painter) return
+	home.count -= 1
+	if (home.count > 0) return
 	household = null
-}
-
-export function dropCat(painter: Painter, parts: CatParts): void {
-	for (const part of Object.values(parts)) painter.drop(part)
+	void home.parts.then((parts) => {
+		for (const part of Object.values(parts)) painter.drop(part)
+	})
+	void home.loaf?.then((loaf) => painter.drop(loaf))
 }
 
 /** What a cat is doing. Positions are in page pixels, y up, like the scene. */
@@ -129,6 +132,9 @@ export class CatActor {
 	size: number
 	coat: Colours
 	still = false
+	/** 1 breathing and swishing, 0 fast asleep; see rest.ts. */
+	level = 1
+	private breath = 0
 	readonly lookX = new Spring(0, 70, 13)
 	readonly lookY = new Spring(0, 70, 13)
 	readonly turn = new Spring(0, 60, 11)
@@ -193,7 +199,8 @@ export class CatActor {
 		this.lookY.step(look[1], dt)
 		if (this.still) return
 		this.wagSpeed += (1.6 - this.wagSpeed) * Math.min(1, dt * 0.8)
-		this.wag += dt * this.wagSpeed
+		this.wag += dt * this.wagSpeed * this.level
+		this.breath += dt * this.level
 		if (this.clock > this.blinkAt) {
 			this.blink = 1
 			this.blinkAt = this.clock + 2 + Math.random() * 4.5
@@ -209,7 +216,7 @@ export class CatActor {
 	/** Asleep, unless somebody just petted it. */
 	drawLoaf(painter: Painter, parts: CatParts, loaf: ClayModel, fade = 1): void {
 		const { coat: colours, size } = this
-		const breath = this.still ? 0 : Math.sin(this.clock * 1.7) * 0.016
+		const breath = this.still ? 0 : Math.sin(this.breath * 1.7) * 0.016
 		const squash = this.squash.x
 		const root = place(this.x, this.y, this.z, this.turn.x * 0.5, 0, 0, size * (1 - squash * 0.4), size * (1 + squash * 0.8 + breath), size)
 		const ink = Math.max(1.4, size * 0.019)
@@ -224,7 +231,7 @@ export class CatActor {
 	draw(painter: Painter, parts: CatParts, fade = 1): void {
 		const { coat: colours, size } = this
 		const squash = this.squash.x
-		const breath = this.still ? 0 : Math.sin(this.clock * 2.1) * 0.008
+		const breath = this.still ? 0 : Math.sin(this.breath * 2.1) * 0.008
 		const wide = size * (1 - squash * 0.55), tall = size * (1 + squash + breath)
 		const root = place(this.x, this.y, this.z, this.turn.x, 0, 0, wide, tall, wide)
 		const at = (local: Mat4) => multiply(root, local)

@@ -12,6 +12,8 @@
  * shading stays smooth) and a coarse mesh for the actual shape.
  */
 
+import { finish } from "./slice.ts"
+
 export type Cushion = {
 	/** Per vertex: u, v, height. Height is relative to the picture's width. */
 	vertices: Float32Array
@@ -35,7 +37,7 @@ export type InflateOptions = {
 
 type Level = { w: number; h: number; inside: Uint8Array; pull: Float32Array; value: Float32Array }
 
-function solve(level: Level, scale: number, sweeps: number): void {
+function* solve(level: Level, scale: number, sweeps: number): Generator<void, void> {
 	const { w, h, inside, pull, value } = level
 	const source = scale * scale
 	// Over-relaxation: about ten times fewer sweeps than plain averaging.
@@ -54,6 +56,7 @@ function solve(level: Level, scale: number, sweeps: number): void {
 				}
 			}
 		}
+		yield
 	}
 }
 
@@ -78,6 +81,11 @@ function halve(level: Level): Level {
 }
 
 export function inflate(picture: CanvasImageSource, width: number, height: number, options: InflateOptions = {}): Cushion {
+	return finish(inflating(picture, width, height, options))
+}
+
+/** The same with breaks in between; see slice.ts. */
+export function* inflating(picture: CanvasImageSource, width: number, height: number, options: InflateOptions = {}): Generator<void, Cushion> {
 	const detail = options.detail ?? 208
 	const shrink = detail / Math.max(width, height)
 	const w = Math.max(8, Math.round(width * shrink)), h = Math.max(8, Math.round(height * shrink))
@@ -116,7 +124,7 @@ export function inflate(picture: CanvasImageSource, width: number, height: numbe
 				}
 			}
 		}
-		solve(level, 2 ** depth, depth === 0 ? 14 : 34)
+		yield* solve(level, 2 ** depth, depth === 0 ? 14 : 34)
 	}
 
 	const raw = levels[0].value
@@ -134,6 +142,7 @@ export function inflate(picture: CanvasImageSource, width: number, height: numbe
 		}
 	}
 
+	yield
 	const field = new Float32Array(w * h * 4)
 	const soft = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : smooth[y * w + x])
 	for (let y = 0; y < h; y += 1) {
@@ -217,6 +226,7 @@ export function inflate(picture: CanvasImageSource, width: number, height: numbe
 	}
 	const probes = [0.02, 0.26, 0.5, 0.74, 0.98]
 	for (let row = 0; row < rows; row += 1) {
+		yield
 		for (let column = 0; column < columns; column += 1) {
 			let used = false
 			for (const dy of probes) {

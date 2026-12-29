@@ -60,7 +60,7 @@ const PREFERENCE_ROWS: Array<{ name: PreferenceName; title: string; hint: string
 	{ name: "stitching", title: "Stitching", hint: "The dashed sewn edges on cards and dividers." },
 	{ name: "cats", title: "Cats", hint: "Lively cats hop around; calm ones just sit there." },
 	{ name: "motion", title: "Motion", hint: "Reduced turns off animation everywhere, cats included." },
-	{ name: "effects", title: "Effects", hint: "Light swaps the 3D for flat drawings and drops blur, shadows and looping motion. Automatic decides from this device's speed." },
+	{ name: "effects", title: "Effects", hint: "All of them is the default and turns its own sharpness down when it has to. Light swaps the 3D for flat drawings and drops blur, shadows and looping motion. Automatic picks one of the two from this device's speed." },
 	{ name: "numbers", title: "Numbers", hint: "How counts and quota balances are written." },
 	{ name: "dates", title: "Dates", hint: "Timestamps in logs, keys and the audit trail." },
 ]

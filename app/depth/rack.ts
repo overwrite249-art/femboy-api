@@ -4,12 +4,14 @@
  * whichever channel was elected and drops off the end when there is none.
  */
 
-import { CatActor, dropCat, makeCat } from "./cat.ts"
+import { CatActor, borrowCat, returnCat } from "./cat.ts"
 import type { CatParts, Coat } from "./cat.ts"
 import { ball, sculpt, tube } from "./clay.ts"
-import { inflate } from "./inflate.ts"
+import { inflating } from "./inflate.ts"
 import { watchLean } from "./lean.ts"
 import { Spring, clamp, place } from "./math.ts"
+import { Rest } from "./rest.ts"
+import { unhurried } from "./slice.ts"
 import { leaveStage, openStage, rgb } from "./stage.ts"
 import type { ClayModel, CushionModel, Scene, View } from "./stage.ts"
 
@@ -42,11 +44,6 @@ const KNIT = [0.5, 0.18, 0.7, 0.7]
 const INK = rgb("#2a2550")
 const BERRY = rgb("#e0245e")
 
-const idle = () => new Promise<void>((resolve) => {
-	if ("requestIdleCallback" in window) requestIdleCallback(() => resolve(), { timeout: 120 })
-	else setTimeout(resolve, 16)
-})
-
 export async function mountRack(parts: RackParts): Promise<Rack> {
 	const { rail, canvas, items, still } = parts
 	const nothing: Rack = { set: () => undefined, stop: () => undefined }
@@ -67,11 +64,11 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 		const picture = item.querySelector("img")
 		if (!picture) continue
 		await picture.decode().catch(() => undefined)
-		await idle()
+		const shape = await unhurried(inflating(picture, picture.naturalWidth, picture.naturalHeight, { detail: 190, cells: 60, crease: index === 0 ? 0.03 : 0.07 }))
 		if (stopped) return nothing
 		garments.push({
 			item,
-			model: painter.cushion(picture, picture.naturalWidth, picture.naturalHeight, inflate(picture, picture.naturalWidth, picture.naturalHeight, { detail: 190, cells: 88, crease: index === 0 ? 0.03 : 0.07 })),
+			model: painter.cushion(picture, picture.naturalWidth, picture.naturalHeight, shape),
 			x: 0, top: 0, width: 1, height: 1, grip: 0.05, rail: 0, row: 0,
 			air: new Spring(0, 105, 7.4), grey: new Spring(0, 40, 11), sway: new Spring(0, 20, 1.9), hem: new Spring(0, 26, 2.8), yaw: new Spring(0, 34, 6.4), glow: new Spring(0, 30, 9),
 		})
@@ -80,8 +77,12 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 	const knob: ClayModel = painter.clay(sculpt(ball(0, 0, 0, 0.5), [-0.6, -0.6, -0.6], [0.6, 0.6, 0.6], 0.075))
 	let cat: { actor: CatActor; parts: CatParts; stop: number; step: number } | null = null
 	if (parts.cat && !stopped) {
-		await idle()
-		cat = { actor: new CatActor(76, parts.cat), parts: makeCat(painter), stop: 1, step: 1 }
+		const borrowed = await borrowCat(painter)
+		if (stopped) {
+			returnCat(painter)
+			return nothing
+		}
+		cat = { actor: new CatActor(76, parts.cat), parts: borrowed.parts, stop: 1, step: 1 }
 		cat.actor.still = still || parts.calm
 	}
 
@@ -89,6 +90,9 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 	let rails: Array<{ left: number; right: number; y: number; radius: number }> = []
 	const pointer = { x: 0, y: 0, inside: false }
 	const held = still ? { x: 0, y: 0 } : watchLean(() => view?.visible ?? false, () => view?.wake(), listeners.signal)
+	const rest = new Rest(() => {
+		if (!view?.stage.posed) view?.wake()
+	})
 	const eyeX = new Spring(0, 26, 10), eyeY = new Spring(0, 26, 10)
 	const bead = { x: new Spring(0, 22, 7.5), y: 0, fall: 0, falling: false, spin: 0, shown: 0 }
 	let clock = 0
@@ -206,14 +210,15 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 				garment.glow.step(0, dt)
 				garment.sway.x = clamp(garment.sway.x, -0.42, 0.42)
 				if (!garment.air.still(fill) || !garment.sway.still(lean) || !garment.yaw.still(near * 0.5) || !garment.grey.still(colour)) moving = true
-				garment.item.style.setProperty("--swing", `${(garment.sway.x * 40).toFixed(2)}deg`)
+				if (!scene.quick) garment.item.style.setProperty("--swing", `${(garment.sway.x * 40).toFixed(2)}deg`)
 			})
 
 			if (cat && !still) {
 				const { actor } = cat
 				const dx = clamp(((pointer.x * frame.width) / 2 - actor.x) / 300, -1, 1), dy = clamp(((pointer.y * frame.height) / 2 - actor.y - actor.size * 0.7) / 260, -1, 1)
 				actor.step(dt, parts.calm ? [0, 0] : pointer.inside ? [dx, dy] : [Math.sin(clock * 0.4) * 0.5, 0])
-				if (!parts.calm && clock > nextHop) {
+				// Not while it is dozing off: every landing sets the clothes swinging.
+				if (!parts.calm && clock > nextHop && rest.level > 0.6) {
 					const row = garments.filter((garment) => garment.row === 0)
 					let next = cat.stop + cat.step
 					if (next < 0 || next >= row.length) {
@@ -230,9 +235,14 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 					nextHop = clock + 5 + Math.random() * 7
 				}
 			}
-			scene.calm = !moving && !pointer.inside && !(cat?.actor.jumping ?? false)
-			// A cat keeps breathing; without one an idle rack stops drawing.
-			return !still && (moving || (cat !== null && !parts.calm))
+			const jumping = cat?.actor.jumping ?? false
+			scene.calm = !moving && !pointer.inside && !jumping
+			if (rush) rest.stir()
+			// A cat keeps breathing for a while; without one an idle rack just stops.
+			if (still || !cat || parts.calm) return !still && moving
+			const awake = rest.step(dt)
+			cat.actor.level = rest.level
+			return moving || jumping || awake
 		},
 
 		draw(ink) {
@@ -286,6 +296,7 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 			pointer.x = x
 			pointer.y = y
 			pointer.inside = true
+			rest.stir()
 			view?.wake()
 		}, options)
 		rail.addEventListener("pointerleave", () => {
@@ -305,11 +316,12 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 		leaveStage(gone)
 		delete rail.dataset.depth
 		if (view && stage) {
+			rest.stop()
 			stage.remove(view)
 			for (const garment of garments) painter.drop(garment.model)
 			painter.drop(bar)
 			painter.drop(knob)
-			if (cat) dropCat(painter, cat.parts)
+			if (cat) returnCat(painter)
 		}
 	}
 
@@ -322,6 +334,7 @@ export async function mountRack(parts: RackParts): Promise<Rack> {
 				garment.sway.v += off ? -1.5 : 1.2
 				if (!off) garment.air.v += 5
 			})
+			rest.stir()
 			down = nextDown
 			elected = nextElected
 			view?.wake()

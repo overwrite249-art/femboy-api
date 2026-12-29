@@ -7,12 +7,14 @@
  * page, so the layout stays in CSS and works at every width.
  */
 
-import { CatActor, dropCat, makeCat } from "./cat.ts"
+import { CatActor, borrowCat, returnCat } from "./cat.ts"
 import type { CatParts, Coat } from "./cat.ts"
 import { tube } from "./clay.ts"
-import { inflate } from "./inflate.ts"
+import { inflating } from "./inflate.ts"
 import { watchLean } from "./lean.ts"
-import { Spring, clamp, ease, place } from "./math.ts"
+import { Spring, clamp, ease as blend, place } from "./math.ts"
+import { Rest } from "./rest.ts"
+import { unhurried } from "./slice.ts"
 import { leaveStage, openStage, rgb } from "./stage.ts"
 import type { ClayModel, CushionModel, Painter, Scene, View } from "./stage.ts"
 
@@ -129,69 +131,87 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 	await Promise.all([picture.decode().catch(() => undefined), document.fonts.ready])
 	await idle()
 	if (stopped) return stop
-	const sweater = painter.cushion(picture, picture.naturalWidth, picture.naturalHeight, inflate(picture, picture.naturalWidth, picture.naturalHeight, { detail: 256, cells: 132, crease: 0.07 }))
-	await idle()
+	const knitted = await unhurried(inflating(picture, picture.naturalWidth, picture.naturalHeight, { detail: 256, cells: 84, crease: 0.07 }))
+	if (stopped) return stop
+	const sweater = painter.cushion(picture, picture.naturalWidth, picture.naturalHeight, knitted)
 	const bar: ClayModel = painter.clay(tube(Array.from({ length: 9 }, (_, i) => [i / 8 - 0.5, 0, 0] as const), () => 1, 18))
 	let cat: { actor: CatActor; parts: CatParts } | null = null
 	if (parts.cat && !stopped) {
-		cat = { actor: new CatActor(120, parts.cat), parts: makeCat(painter) }
+		const borrowed = await borrowCat(painter)
+		if (stopped) {
+			returnCat(painter)
+			return stop
+		}
+		cat = { actor: new CatActor(120, parts.cat), parts: borrowed.parts }
 		cat.actor.still = still || parts.calm
-		await idle()
+	}
+
+	/** A letter's model and its size at the font size it was drawn for. */
+	type Drawn = { model: CushionModel; left: number; ascent: number; width: number; height: number; size: number }
+	/** One per different character; null for one with nothing to see. */
+	const drawn = new Map<string, Drawn | null>()
+	async function drawLetters(): Promise<void> {
+		const style = getComputedStyle(word), size = Number.parseFloat(style.fontSize)
+		for (const character of new Set(word.textContent ?? "")) {
+			if (!character.trim() || drawn.has(character)) continue
+			const made = glyph(character, style.fontFamily, size)
+			const shape = made && await unhurried(inflating(made.canvas, made.canvas.width, made.canvas.height, { detail: 190, cells: 52, crease: 0 }))
+			if (stopped) return
+			drawn.set(character, made && shape ? { ...made, size, model: painter.cushion(made.canvas, made.width, made.height, shape) } : null)
+		}
 	}
 
 	let letters: Letter[] = []
-	let lettersFor = ""
+	/** Puts the letters where the page has them. The models only change size. */
 	function setLetters(): void {
 		const style = getComputedStyle(word)
 		const size = Number.parseFloat(style.fontSize)
-		const text = word.textContent ?? ""
-		const key = `${text}|${size}`
 		const node = word.firstChild
-		if (!node) return
-		const made: Letter[] = []
 		const measure = document.createElement("canvas").getContext("2d")
-		if (!measure) return
+		if (!node || !measure) return
 		measure.font = `400 ${size}px ${style.fontFamily}`
 		const metrics = measure.measureText("x")
 		const range = document.createRange()
-		const old = lettersFor.split("|")[0] === text ? letters : []
+		const made: Letter[] = []
 		let offset = 0
-		let slot = 0
-		for (const character of text) {
+		for (const character of word.textContent ?? "") {
 			range.setStart(node, offset)
 			range.setEnd(node, offset + character.length)
 			offset += character.length
-			if (!character.trim()) continue
-			const box = locate(range)
-			const drawn = glyph(character, style.fontFamily, size)
-			if (!drawn) continue
+			const shape = drawn.get(character)
+			if (!shape) continue
+			const box = locate(range), grown = size / shape.size, slot = made.length
+			const width = shape.width * grown, height = shape.height * grown
 			const baseline = box.y + box.height / 2 - (box.height - metrics.fontBoundingBoxAscent - metrics.fontBoundingBoxDescent) / 2 - metrics.fontBoundingBoxAscent
-			const left = box.x - box.width / 2 - drawn.left
-			const kept = old[slot]
-			const reuse = kept && key === lettersFor
-			const model = reuse ? kept.model : painter.cushion(drawn.canvas, drawn.width, drawn.height, inflate(drawn.canvas, drawn.canvas.width, drawn.canvas.height, { detail: 190, cells: 72, crease: 0 }))
+			const left = box.x - box.width / 2 - shape.left * grown
+			const kept = letters[slot]
 			made.push({
-				model,
-				x: left + drawn.width / 2, y: baseline + drawn.ascent - drawn.height / 2, width: drawn.width, height: drawn.height,
+				model: shape.model,
+				x: left + width / 2, y: baseline + shape.ascent * grown - height / 2, width, height,
 				air: kept?.air ?? new Spring(0, 150, 9.5), squash: kept?.squash ?? new Spring(0, 260, 9), tilt: kept?.tilt ?? new Spring(0, 90, 6),
 				delay: 0.35 + slot * 0.085,
-				seat: findSeat(model, drawn.width, drawn.height),
+				seat: findSeat(shape.model, width, height),
 			})
-			slot += 1
 		}
-		if (key !== lettersFor) for (const letter of letters) painter.drop(letter.model)
 		letters = made
-		lettersFor = key
 	}
+	await drawLetters()
+	if (stopped) return stop
 
 	/* ------------------------------------------------------------- motion */
 
 	const pointer = { x: 0, y: 0, inside: false }
 	const yaw = new Spring(0, 34, 6.4), pitch = new Spring(0, 40, 7), sway = new Spring(0, 16, 1.5), hem = new Spring(0, 26, 2.6), push = new Spring(0, 30, 3.2)
 	const air = new Spring(0, 90, 8.5), lamp = new Spring(0, 14, 7.4)
-	const lean = still ? { x: 0, y: 0 } : watchLean(() => view?.visible ?? false, () => {
+	const stir = () => {
 		stirred = clock
-	}, listeners.signal)
+		rest.stir()
+		view?.wake()
+	}
+	const rest = new Rest(() => {
+		if (!view?.stage.posed) view?.wake()
+	})
+	const lean = still ? { x: 0, y: 0 } : watchLean(() => view?.visible ?? false, stir, listeners.signal)
 	const eyeX = new Spring(0, 26, 10), eyeY = new Spring(0, 26, 10)
 	let spin = 0, spinSpeed = 0
 	let drag: { id: number; x: number; from: number; moved: number } | null = null
@@ -290,14 +310,19 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 			const scroll = window.scrollY
 			const rush = clamp((scroll - scrolled) / Math.max(dt, 0.008) / 1000, -4, 4)
 			scrolled = scroll
-			if (rush || drag || cat?.actor.jumping || clock < 4) stirred = clock
+			if (rush || drag || clock < 4) {
+				stirred = clock
+				rest.stir()
+			} else if (cat?.actor.jumping) stirred = clock
 			scene.calm = clock - stirred > 3
+			const awake = rest.step(dt), ease = rest.level
+			if (cat) cat.actor.level = ease
 			if (!still) {
 				push.v += rush * 1.5
-				const breeze = Math.sin(clock * 0.8) * 0.012 + Math.sin(clock * 0.53 + 1) * 0.009
+				const breeze = (Math.sin(clock * 0.8) * 0.012 + Math.sin(clock * 0.53 + 1) * 0.009) * ease
 				sway.step(breeze, dt)
 				hem.step(-sway.v * 26, dt)
-				push.step(Math.sin(clock * 0.62) * 0.02, dt)
+				push.step(Math.sin(clock * 0.62) * 0.02 * ease, dt)
 				// However hard it is pushed, it stays on its hook.
 				for (const [spring, limit] of [[sway, 0.3], [push, 0.55], [hem, 60]] as const) {
 					if (Math.abs(spring.x) > limit) {
@@ -349,12 +374,15 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 			const reach = home.height * 0.52, side = home.width * 0.3
 			const carried = Math.sin(sway.x) * reach + side * (Math.max(-0.4, Math.cos(yaw.x + spin)) - 1) + hem.x * 0.25
 			if (!still) tagSwing.step(clamp(-(sway.v * 0.16 + yaw.v * 0.05), -0.4, 0.4), dt)
-			tag.style.setProperty("--carry", `${carried.toFixed(1)}px`)
-			tag.style.setProperty("--rise", `${(-Math.sin(sway.x) * side).toFixed(1)}px`)
-			tag.style.setProperty("--swing", `${(tagSwing.x * 57).toFixed(2)}deg`)
-			tag.style.setProperty("--turn", `${(yaw.x * 24).toFixed(2)}deg`)
-			tag.style.setProperty("--nod", `${(push.x * 14).toFixed(2)}deg`)
-			return !still
+			if (!scene.quick) {
+				tag.style.setProperty("--carry", `${carried.toFixed(1)}px`)
+				tag.style.setProperty("--rise", `${(-Math.sin(sway.x) * side).toFixed(1)}px`)
+				tag.style.setProperty("--swing", `${(tagSwing.x * 57).toFixed(2)}deg`)
+				tag.style.setProperty("--turn", `${(yaw.x * 24).toFixed(2)}deg`)
+				tag.style.setProperty("--nod", `${(push.x * 14).toFixed(2)}deg`)
+			}
+			// Never stop halfway through a jump or a turn.
+			return !still && (awake || drag !== null || Math.abs(spinSpeed) > 0.05 || (cat?.actor.jumping ?? false))
 		},
 
 		draw(ink) {
@@ -377,7 +405,7 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 			})
 			if (cat && perch >= 0) {
 				cat.actor.z = 16
-				cat.actor.draw(ink, cat.parts, ease(0.75, 1, letters[perch]?.air.x ?? 1))
+				cat.actor.draw(ink, cat.parts, blend(0.75, 1, letters[perch]?.air.x ?? 1))
 			}
 		},
 
@@ -409,7 +437,7 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 				sway.v += brush * 0.006
 				hem.v += brush * 1.6
 			}
-			stirred = clock
+			stir()
 			pointer.x = x
 			pointer.y = y
 			pointer.inside = event.pointerType !== "touch" || drag !== null
@@ -430,14 +458,20 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 		}, options)
 		hero.addEventListener("pointerleave", () => {
 			pointer.inside = false
+			stir()
+		}, options)
+		window.addEventListener("scroll", () => {
+			if (view?.visible) stir()
 		}, options)
 		picture.addEventListener("pointerdown", (event) => {
 			if (event.button !== 0) return
 			drag = { id: event.pointerId, x: event.clientX, from: spin, moved: 0 }
+			stir()
 			picture.setPointerCapture(event.pointerId)
 		}, options)
 		const release = (event: PointerEvent) => {
 			if (!drag || drag.id !== event.pointerId) return
+			stir()
 			// A tap rather than a drag: give it a friendly shove.
 			if (drag.moved < 6) {
 				sway.v += pointer.x * 1.1
@@ -450,6 +484,7 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 		picture.addEventListener("pointercancel", release, options)
 		hero.addEventListener("click", (event) => {
 			if (control(event.target)) return
+			stir()
 			const [x, y] = within(event as PointerEvent)
 			if (onCat(x, y) && cat) {
 				cat.actor.purr()
@@ -478,11 +513,12 @@ export async function mountHero(parts: HeroParts): Promise<() => void> {
 		delete hero.dataset.depth
 		hero.style.cursor = ""
 		if (view && stage) {
+			rest.stop()
 			stage.remove(view)
+			for (const letter of drawn.values()) if (letter) painter.drop(letter.model)
 			painter.drop(sweater)
 			painter.drop(bar)
-			for (const letter of letters) painter.drop(letter.model)
-			if (cat) dropCat(painter, cat.parts)
+			if (cat) returnCat(painter)
 		}
 	}
 	return stop

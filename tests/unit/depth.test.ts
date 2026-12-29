@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { ball, blend, block, limb, sculpt, tube } from "../../app/depth/clay.ts"
+import { ball, blend, block, limb, sculpt, sculpting, tube } from "../../app/depth/clay.ts"
 import type { ClayMesh } from "../../app/depth/clay.ts"
 import { Spring, castOnto, multiply, place, windowProjection } from "../../app/depth/math.ts"
 import type { Mat4 } from "../../app/depth/math.ts"
+import { Rest } from "../../app/depth/rest.ts"
+import { unhurried } from "../../app/depth/slice.ts"
 
 function project(matrix: Mat4, x: number, y: number, z: number): [number, number, number] {
 	const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15]
@@ -92,4 +94,41 @@ test("a block measures the true distance to its faces and rounds its corners", (
 	// The sharp corner is outside: it has been rounded off.
 	assert.ok(box(0.4, 0.2, 0.1) > 0.03 && box(0.1, 0, 0) < -0.09)
 	assert.ok(facesOutward(sculpt(box, [-0.3, -0.3, -0.2], [0.5, 0.3, 0.2], 0.03)) < 0.01)
+})
+
+test("building in small bites gives the same model and lets the page have its turn", async () => {
+	const work = () => sculpting(ball(0, 0, 0, 0.3), [-0.4, -0.4, -0.4], [0.4, 0.4, 0.4], 0.03)
+	let turns = 0, building = true
+	const page = (): void => {
+		turns += 1
+		if (building) setTimeout(page, 0)
+	}
+	setTimeout(page, 0)
+	const made = await unhurried(work(), 0)
+	building = false
+	assert.ok(turns > 3, `the page had ${turns} turns`)
+	assert.deepEqual(made, sculpt(ball(0, 0, 0, 0.3), [-0.4, -0.4, -0.4], [0.4, 0.4, 0.4], 0.03))
+})
+
+test("a scene nobody touches comes to rest, stirs by itself, and wakes at once when touched", (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] })
+	let woken = 0
+	const rest = new Rest(() => { woken += 1 })
+	const run = (limit: number) => {
+		for (let seconds = 0; seconds < limit; seconds += 0.02) if (!rest.step(0.02)) return seconds
+		return limit
+	}
+	const first = run(60)
+	assert.ok(first > 9 && first < 13, `went on for ${first} s`)
+	assert.ok(rest.level < 0.05)
+	t.mock.timers.tick(12_000)
+	assert.equal(woken, 1)
+	const spell = run(60)
+	assert.ok(spell > 3 && spell < 7, `stirred for ${spell} s`)
+	rest.stir()
+	assert.equal(rest.step(0.02), true)
+	assert.ok(run(60) > 8)
+	rest.stop()
+	t.mock.timers.tick(60_000)
+	assert.equal(woken, 1)
 })
